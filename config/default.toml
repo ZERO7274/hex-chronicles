@@ -1,0 +1,49 @@
+# 규칙 수치 초기값. SPEC.md의 각 절과 대응한다.
+# 수치는 자유롭게 조정하되, 규칙 자체를 바꿀 때는 SPEC.md도 함께 고친다.
+
+[game]
+turns = 1200              # 1턴 = 3개월, 300년
+turns_per_year = 4
+
+[map]
+rows = 10
+cols = 20
+nations = 15
+river_count = 3           # 강 줄기 수
+river_min_len = 6
+river_max_len = 14
+capital_min_dist = 3      # 수도끼리 최소 거리
+
+[tile]
+dev_min = 1
+dev_max = 10
+dev_initial = 1
+capital_dev_initial = 3
+manpower_max_plain = 10
+manpower_max_river = 15
+stability_min = 1
+stability_max = 10
+stability_initial = 7
+
+[economy]
+income_a = 0.5            # 타일 수입 = (A + B × dev × 인력/10 × 안정도/10) × (1 + 내정 보정) × 지형 배율
+income_b = 1.0
+river_income_mult = 1.0   # 강가 추가 배율 (인력 상한으로 이미 보너스가 있음)
+dev_cost_d0 = 10.0        # 개발 비용 = D0 + D1 × 현재 dev
+dev_cost_d1 = 10.0
+stabilize_cost = 8.0      # 안정화 비용 (고정)
+expand_cost = 30.0        # 확장 비용 (고정). 빈 땅이 50~100턴 안에 차도록 조정
+manpower_recovery = 0.25  # 매 턴 인력 회복량 (절대값)
+bankrupt_stability_drop = 0.2   # 국고 < 0일 때 매 턴 전국 안정도 하락
+
+[ruler]
+reign_mu = 2.8466         # 재위 기간(년) = exp(gauss(mu, sigma))
+reign_sigma = 0.6440
+tier_probs = [0.10, 0.20, 0.40, 0.20, 0.10]
+tier_mods = [-0.30, -0.15, 0.0, 0.15, 0.30]
+succession_stability_drop = 1.0      # 승계 시 전국 안정도 하락
+succession_noncore_extra = 1.0       # 비코어 타일 추가 하락
+succession_momentum_keep = 0.5       # 승계 후 남는 기세 비율
+
+[power]
+noncore_weight = 0.5      # 국력 = Σ dev × (코어면 1, 아니면 α)

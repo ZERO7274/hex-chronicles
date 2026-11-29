@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# 시뮬레이션 결과 (커밋하지 않음, 최종 결과는 릴리스에 첨부)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+out/
+runs/
+
+# 편집기 / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
