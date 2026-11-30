@@ -56,6 +56,52 @@ class Nation:
     alive: bool = True
     founded_turn: int = 0
     destroyed_turn: int | None = None
+    last_declare_turn: int = -1    # 선포는 턴당 1회
+    origin: str = "initial"        # initial / rebel / revived
+    parent: int | None = None      # 반란으로 생긴 나라라면 원래 나라
+
+
+ATTACK = "attack"
+DEFEND = "defend"
+
+
+@dataclass
+class Army:
+    id: int
+    owner: int
+    location: int                                   # 현재 위치 타일 id
+    composition: dict[int, float] = field(default_factory=dict)   # 출신 타일 id → 병력
+    front: int | None = None                        # 배치된 전선 (상대 국가 id)
+    dest: int | None = None                         # 이동 목적지 타일 id
+    transit: int = 0                                # 도착까지 남은 턴 (0이면 전선에 있음)
+    stance: str = ATTACK
+    recruiting: bool = False
+    recruit_center: int | None = None
+    recruit_radius: int = 0
+
+    @property
+    def size(self) -> float:
+        return sum(self.composition.values())
+
+
+@dataclass
+class War:
+    id: int
+    attacker: int
+    defender: int
+    start_turn: int
+    is_rebellion: bool = False
+    rebel_core: int | None = None                   # 반란 땅의 코어 국가 (성공 시 행선지 판단)
+    casualties: dict[int, float] = field(default_factory=dict)   # 국가 id → 누적 사상자
+    end_turn: int | None = None
+    result: str | None = None                       # "attacker" / "defender" / "white"
+
+    @property
+    def active(self) -> bool:
+        return self.end_turn is None
+
+    def other(self, nation_id: int) -> int:
+        return self.defender if nation_id == self.attacker else self.attacker
 
 
 @dataclass
@@ -70,6 +116,20 @@ class GameState:
     turn: int = 0
     next_ruler_id: int = 0
     rulers: list[Ruler] = field(default_factory=list)   # 역대 군주 전체
+    armies: dict[int, Army] = field(default_factory=dict)
+    next_army_id: int = 0
+    wars: dict[int, War] = field(default_factory=dict)  # 끝난 전쟁도 기록으로 남김
+    next_war_id: int = 0
+    truces: dict[tuple[int, int], int] = field(default_factory=dict)  # (작은 id, 큰 id) → 휴전 종료 턴
+    trades: set[frozenset] = field(default_factory=set)               # 교역 중인 쌍
+    spies: dict[tuple[int, int], float] = field(default_factory=dict) # (보낸 나라, 대상) → 쌓인 정확도
+    cooldowns: dict[tuple, int] = field(default_factory=dict)         # (종류, 제안자, 대상) → 재제안 가능 턴
+    events: list[dict] = field(default_factory=list)                  # DB에 기록할 사건
+
+    def log(self, type: str, a: int | None = None, b: int | None = None,
+            tile: int | None = None, **detail) -> None:
+        self.events.append({"turn": self.turn, "type": type, "a": a, "b": b,
+                            "tile": tile, "detail": detail})
 
     def tid(self, r: int, c: int) -> int:
         return r * self.cols + c
