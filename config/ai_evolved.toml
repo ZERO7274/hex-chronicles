@@ -1,0 +1,17 @@
+# cma3 20세대 대표 해. 확인 지도 6개에서 기준 대비 평균 국력 비중 +0.0562, 이긴 자리 44% (지금까지 최고)
+# python src/evolve.py 가 만든 파일. 형식은 config/ai_default.toml 과 같다.
+
+[weights]
+horizon = 212.714
+reserve = 0.387195
+invest_risk = 3.42195
+rebel = 2.661
+manpower = 0.712395
+aggression = 22.1603
+war_risk = 1.26604
+win_slope = 1.7927
+mobilize = 1.44779
+persistence = 2.72245
+trade_risk = 1.85997
+intel = 0.43077
+temperature = 0.0681583
