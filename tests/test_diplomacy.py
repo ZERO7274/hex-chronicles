@@ -99,3 +99,22 @@ def test_cooldown(line):
     assert on_cooldown(s, "trade", 0, 1) and not on_cooldown(s, "trade", 1, 0)
     s.turn = 8
     assert not on_cooldown(s, "trade", 0, 1)
+
+
+def test_perception_error_drifts_slowly(line):
+    """오차는 최근 5년 난수의 평균: 해마다 조금씩만 움직이고, 범위는 그대로 ±k(1−정확도)."""
+    s = line([0, 1])
+    def series(smooth):
+        s.cfg["diplomacy"]["info_smooth"] = smooth
+        out = []
+        for year in range(300):
+            s.turn = year * 4
+            out.append(noise_factor(s, 0, 1, "army"))
+        return out
+    fresh, smooth = series(1), series(5)
+    spread = 0.5 * (1 - 0.4)
+    assert all(abs(f - 1) <= spread + 1e-9 for f in smooth)
+    step = lambda xs: sum(abs(b - a) for a, b in zip(xs, xs[1:])) / (len(xs) - 1)
+    assert step(smooth) < 0.6 * step(fresh)                 # 해마다 따로 뽑을 때보다 훨씬 덜 출렁임
+    size = lambda xs: sum(abs(f - 1) for f in xs) / len(xs)
+    assert 0.7 < size(smooth) / size(fresh) < 1.3            # 평소 오차 크기는 비슷

@@ -24,6 +24,9 @@ from hexmap import neighbors
 from stability import rebellion_chance
 from state import ATTACK, DEFEND, RIVER, GameState, Tile
 
+# 성향을 돈 단위로 바꿀 때의 기준 지평 (horizon 가중치의 기본값과 같다). money_scale 참고.
+REF_HORIZON = 60.0
+AFFORD_TURNS = 20      # 모집 재정 한도: 이 턴 수 안에 국고가 0 아래로 내려가지 않을 병력까지만 (5년)
 DEFAULT_WEIGHTS = Path(__file__).resolve().parents[2] / "config" / "ai_default.toml"
 
 
@@ -75,6 +78,7 @@ class Context:
             self.mp_income[i] = per_unit / max(1.0, sum(t.manpower_max for t in own))
         self._acc: dict[tuple[int, int], float] = {}
         self._threat: dict[tuple[int, int], float] = {}
+        self._noise: dict[tuple[int, int, str], float] = {}
 
     def accuracy(self, s: GameState, i: int, j: int) -> float:
         if i == j:
@@ -92,7 +96,13 @@ class Context:
         return self._acc[k]
 
     def seen(self, s: GameState, i: int, j: int, stat: str, value: float) -> float:
-        return dip.perceive(s, i, j, stat, value, self.accuracy(s, i, j))
+        # 오차 배율은 (관찰국, 대상국, 항목)과 정보 주기로 정해지므로 턴 안에서는 같다: 저장해 두고 쓴다 (속도)
+        k = (i, j, stat)
+        f = self._noise.get(k)
+        if f is None:
+            f = dip.noise_factor(s, i, j, stat, self.accuracy(s, i, j))
+            self._noise[k] = f
+        return value * f
 
 
 def context(s: GameState) -> Context:
@@ -113,6 +123,8 @@ class HeuristicAgent(Agent):
         self.w = {**load_weights(), **(weights or {})}
         self.debug = debug
         self.log: list[dict] = []
+        self._tv: dict | None = None        # act() 한 번 동안만 쓰는 타일 가치 저장소 (그동안 상태가 바뀌지 않음)
+        self._recruit_for: dict[int, int] = {}   # 모집 시작 타일 → 그 모집이 맡을 상대 (전선별 모집)
 
     # ------------------------------------------------------------ 평가 도구
 
@@ -153,6 +165,15 @@ class HeuristicAgent(Agent):
 
     def tile_value(self, s, ctx, i, t: Tile) -> float:
         """i가 이 타일을 영구히 가질 때의 가치 (돈). 남의 땅이면 dev를 인식된 값으로 본다."""
+        if self._tv is not None:
+            k = (i, t.id)
+            v = self._tv.get(k)
+            if v is None:
+                v = self._tv[k] = self._tile_value(s, ctx, i, t)
+            return v
+        return self._tile_value(s, ctx, i, t)
+
+    def _tile_value(self, s, ctx, i, t: Tile) -> float:
         e, w = s.cfg["economy"], self.w
         n = s.nations[i]
         adm = n.ruler.admin_mod if n.ruler else 0.0
@@ -167,12 +188,26 @@ class HeuristicAgent(Agent):
             value -= self.noncore_cost(s)
         return value * (1 - min(0.9, w["invest_risk"] * self.border_risk(s, ctx, i, t)))
 
+    def money_scale(self, ctx, nid) -> float:
+        """성향(호전성, 선택의 무작위성)을 돈 단위로 바꾸는 이 나라의 기준 크기 = 수입 × 60 × 0.05.
+        60은 horizon의 기본값. 예전에는 여기에 horizon 가중치를 썼는데, 그러면 horizon을 바꿀 때
+        투자 지평뿐 아니라 호전성과 무작위성까지 같이 바뀌어 학습이 셋을 구분할 수 없었다.
+        기본 가중치(horizon = 60)에서는 예전과 계산 결과가 같다."""
+        return max(1.0, ctx.income[nid] * REF_HORIZON * 0.05)   # 예전 식과 연산 순서까지 같게 (결과 재현)
+
     def reserve(self, s, ctx, nid) -> float:
         return self.w["reserve"] * self.war_cost(s, ctx, nid, ctx.manpower[nid] * 0.5)
 
     # ------------------------------------------------------------ 행동 결정
 
     def act(self, s: GameState, nid: int) -> list[Action]:
+        self._tv = {}
+        try:
+            return self._act(s, nid)
+        finally:
+            self._tv = None
+
+    def _act(self, s: GameState, nid: int) -> list[Action]:
         ctx = context(s)
         acts: list[Action] = []
         wars = mil.wars_of(s, nid)
@@ -248,7 +283,11 @@ class HeuristicAgent(Agent):
             if s.nations[j].origin == "rebel" or not war_mod.can_declare(s, nid, j):
                 continue
             ratio = self.strength(s, ctx, nid) / max(1.0, self.seen_strength(s, ctx, nid, j))
-            p = ratio ** w["win_slope"] / (ratio ** w["win_slope"] + 1)
+            try:
+                rk = ratio ** w["win_slope"]
+                p = rk / (rk + 1)
+            except OverflowError:                   # win_slope가 극단적으로 크면 r^k가 넘친다: 계단 함수로 수렴
+                p = 1.0
             enemy_army = (ctx.seen(s, nid, j, "manpower", ctx.manpower[j]) * 0.5
                           + ctx.seen(s, nid, j, "army", ctx.army[j]))
             troops = min(ctx.manpower[nid], w["mobilize"] * enemy_army)
@@ -266,7 +305,7 @@ class HeuristicAgent(Agent):
             cost = cost_turn * (n_take + 2)
             avg_mine = sum(mine) / len(mine) if mine else 0.0
             risk = w["war_risk"] * sum(self.threat(s, ctx, nid, k) for k in ctx.nbrs[nid] if k != j) * avg_mine
-            bias = w["aggression"] * max(1.0, ctx.income[nid] * w["horizon"] * 0.05)   # 호전성 (돈 단위)
+            bias = w["aggression"] * self.money_scale(ctx, nid)   # 호전성 (돈 단위)
             score = p * gain - loss - cost - risk + bias
             options.append((score, j))
             if self.debug:
@@ -274,7 +313,7 @@ class HeuristicAgent(Agent):
                                  "gain": gain, "loss": loss, "cost": cost, "risk": risk, "score": score})
         if not options:
             return None
-        scale = max(1.0, ctx.income[nid] * w["horizon"] * 0.05) * max(1e-3, w["temperature"])
+        scale = self.money_scale(ctx, nid) * max(1e-3, w["temperature"])
         best = max(sc for sc, _ in options + [(0.0, None)])
         weights = [(math.exp((sc - best) / scale), j) for sc, j in options + [(0.0, None)]]
         r = s.rng.random() * sum(x for x, _ in weights)
@@ -310,20 +349,46 @@ class HeuristicAgent(Agent):
         free = sum(a.size for a in mine if a.front not in committed)
         short = {e: need[e] - committed[e] for e in enemies}
 
-        # 모집: 배치 안 된 병력으로도 메울 수 없는 전선 부족분이 있으면, 그 전선 가까이에서 모집
+        # 재정 한도: 지금 군대에 더해도 AFFORD_TURNS 턴 안에 국고가 0 아래로 내려가지 않는 병력까지만 모은다.
+        # (병력 1 = 유지비 + 모집으로 잃는 수입. 비축 가중치와 따로: 비축은 선포·내정의 문턱이다)
+        n = s.nations[nid]
+        flow = ctx.income[nid] - ctx.army[nid] * cfg_m["upkeep_per_troop"]
+        room = (n.treasury / AFFORD_TURNS + flow) / max(1e-9, cfg_m["upkeep_per_troop"] + ctx.mp_income[nid])
+        room = min(room, target - ctx.army[nid])
+
+        # 모집: 전선마다, 배치 안 된 병력으로도 메울 수 없는 부족분이 있으면 그 전선 가까이에서 따로 모집
         recruiting = [a for a in mine if a.recruiting]
-        worst = max(enemies, key=lambda e: short[e])
-        if short[worst] > free and not recruiting and ctx.army[nid] < target + short[worst]:
-            center = self._recruit_center(s, ctx, nid, [worst])
-            if center is not None:
-                acts.append(("recruit", center))
-        elif recruiting and short[worst] <= free:
-            acts += [("stop_recruit", a.id) for a in recruiting]
-        # 배치 안 된 군대는 부족분이 가장 큰 전선으로 (분할하지 않음: 새로 모집한 군대가 다른 전선을 맡는다)
+        for_front = {self._recruit_for.get(a.recruit_center): a for a in recruiting}
+        spare, centers = free, set()
+        for e in sorted(enemies, key=lambda e: (-short[e], e)):
+            gap = short[e] - spare
+            spare = max(0.0, spare - short[e])
+            if gap <= 0 or room <= 0:
+                continue
+            if e not in for_front:                         # 이 전선을 위한 모집이 아직 없으면
+                center = self._recruit_center(s, ctx, nid, [e])
+                if center is not None and center not in centers:
+                    acts.append(("recruit", center))
+                    self._recruit_for[center] = e
+                    centers.add(center)
+            room -= gap
+        # 모집 정지: 지금 군대만으로도 AFFORD_TURNS 안에 파산하거나, 맡은 전선의 부족분이 다 찼을 때
+        broke = n.treasury + AFFORD_TURNS * flow < 0
+        for a in recruiting:
+            e = a.front if a.front in short else self._recruit_for.get(a.recruit_center)
+            left = short.get(e, 0.0) - (0.0 if a.front == e else a.size)
+            if broke or left <= 0:
+                acts.append(("stop_recruit", a.id))
+        # 배치 안 된 군대는 갈 수 있는 전선 중 부족분이 가장 큰 곳으로. 그 전선을 위해 모집한 군대는 그곳으로
+        # (분할하지 않음: 새로 모집한 군대가 다른 전선을 맡는다. 남의 땅은 지나갈 수 없다)
         for a in mine:
             if a.front in committed:
                 continue
-            e1 = max(enemies, key=lambda e: need[e] - committed[e])
+            reachable = [e for e in enemies if mil.route_to_front(s, a, e) is not None]
+            if not reachable:
+                continue
+            meant = self._recruit_for.get(a.recruit_center)
+            e1 = meant if meant in reachable else max(reachable, key=lambda e: need[e] - committed[e])
             acts.append(("assign", a.id, e1, ATTACK))
             committed[e1] += a.size
         # 같은 전선에 도착해 있는 군대는 하나로 합친다
@@ -422,9 +487,9 @@ class HeuristicAgent(Agent):
             net *= self.w["persistence"]           # 끈질김: 기대 이득을 얼마나 크게 보나
         else:
             net /= max(1e-3, self.w["persistence"])   # 기대 손실은 반대로 작게 봄
-        cost = self.war_cost(s, ctx, nid, ctx.army[nid])
+        cost = self.war_cost(s, ctx, nid, ctx.front_army.get((nid, e), 0.0))   # 이 전선에 보낸 병력만 (전쟁이 여럿이면 나눠서)
         bankrupt = 0.0
-        if s.nations[nid].treasury < cost * 2:
+        if s.nations[nid].treasury < self.war_cost(s, ctx, nid, ctx.army[nid]) * 2:   # 파산은 나라 전체 기준
             per = sum(s.cfg["economy"]["income_b"] * t.dev * t.manpower_max / 100 for t in ctx.tiles[nid])
             bankrupt = s.cfg["economy"]["bankrupt_stability_drop"] * per * self.w["horizon"] * self.w["rebel"]
         return net - cost - bankrupt
@@ -451,13 +516,16 @@ class HeuristicAgent(Agent):
                 pts = 100 * t.dev / total
                 items.append((self.tile_value(s, ctx, nid, t) / pts, pts, t.id))
         items.sort(reverse=True)
-        tiles, left = [], score - 1e-6
+        their_money = max(0.0, ctx.seen(s, nid, loser, "treasury", s.nations[loser].treasury))
+        money = lambda pts_left: min(max(0.0, pts_left) * rpp, their_money)   # 남은 점수로 실제로 받을 수 있는 배상금
+        tiles, left = [], score
         for per_pt, pts, tid in items:
-            if per_pt > rpp and pts <= left:      # 땅이 같은 점수의 배상금보다 가치 있을 때만
+            # 땅이 그 점수로 받을 수 있었던 배상금보다 가치 있을 때만 (상대 국고가 바닥이면 배상금은 0)
+            # 여유 1e-9는 valid_demand와 같다 (예전 −1e-6은 100점짜리 마지막 땅을 늘 막았음)
+            if pts <= left + 1e-9 and per_pt * pts > money(left) - money(left - pts):
                 tiles.append(tid)
                 left -= pts
-        their_money = max(0.0, ctx.seen(s, nid, loser, "treasury", s.nations[loser].treasury))
-        reps = max(0.0, min(left * rpp, their_money))
+        reps = money(left)
         return ("peace", war.id, nid, tiles, reps)
 
     # 외교 ---------------------------------------------------------
@@ -518,7 +586,18 @@ class HeuristicAgent(Agent):
         war = s.wars[war_id]
         cont = self._continue_value(s, ctx, nid, war)
         if winner is None:
-            return war_mod.score_for(s, war, nid) <= 0 or cont < 0 or s.nations[nid].treasury < 0
+            score = war_mod.score_for(s, war, nid)
+            if score <= 0 or s.nations[nid].treasury < 0:
+                return True
+            if cont >= 0:
+                return False
+            if score >= 5:
+                # 이기고 있으면 백지 대신 요구를 낸다: 다음 제안까지 기다리는 동안의 손해보다 요구 가치가 크면 거절
+                _, _, _, tiles, reps = self._demand(s, ctx, nid, war, score)
+                value = sum(self.tile_value(s, ctx, nid, s.tiles[t]) for t in tiles) + reps
+                if value > -cont * s.cfg["diplomacy"]["proposal_cooldown"]:
+                    return False
+            return True
         if winner == nid:
             return True
         loss = sum(self.tile_value(s, ctx, nid, s.tiles[t]) for t in tile_ids) + reps

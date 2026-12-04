@@ -77,6 +77,19 @@ def test_rebellion_starts_with_connected_group(line):
     assert controller(s.tiles[4]) == 0
 
 
+def test_rebel_group_neighbors_then_same_core(line):
+    s = line([0, 0, 0, 0, 0, 0, 0])
+    cores = {1: 1, 2: 2, 3: 2, 4: 1, 5: 2, 6: 2}
+    for i, c in cores.items():
+        s.tiles[i].core = c
+    unrest(s, [1, 2, 3, 4, 6])
+    s.tiles[5].stability = 8.0                  # 문턱 이상이면 가세하지 않고 길도 끊긴다
+    war = start_rebellion(s, s.tiles[1])
+    held = [t.id for t in s.tiles if t.occupied_by == war.attacker]
+    # 1 (시작) + 옆 칸 2 (코어 달라도) + 2와 같은 코어로 이어진 3. 4는 코어 2 땅을 거쳐야 해서 빠짐
+    assert held == [1, 2, 3] and war.rebel_core == 1
+
+
 def test_rebel_stance(line):
     s = line([0, 0, 0, 0, 0])
     unrest(s, [3, 4])
@@ -149,3 +162,34 @@ def test_rebellion_revives_dead_core(line):
     assert n.origin == "revived" and n.parent == 1 and n.name == "Old" and n.alive
     assert s.tiles[1].core == new and s.tiles[2].core == new and n.ruler is not None
     assert n.treasury == 50.0 and s.tiles[1].stability == 10.0
+
+
+def test_rebellion_takes_defectors_from_owner_army(line):
+    """반란 땅 출신 병사 중 불만 깊이만큼 반란군으로 넘어간다. 안정도 2, 문턱 4, 최저 1 → (4−2)/(4−1) = 2/3. 다른 땅 출신은 그대로."""
+    from state import Army
+    s = line([0, 0, 0, 0, 0])
+    unrest(s, [2, 3])
+    s.armies[0] = Army(id=0, owner=0, location=0, composition={2: 6.0, 0: 4.0}, front=None)
+    s.tiles[2].manpower, s.tiles[2].drafted = 4.0, 6.0
+    s.next_army_id = 1
+    war = start_rebellion(s, s.tiles[2])
+    rebel_army = next(a for a in s.armies.values() if a.owner == war.attacker)
+    assert s.armies[0].composition[2] == pytest.approx(2.0) and s.armies[0].composition[0] == 4.0
+    assert rebel_army.composition[2] == pytest.approx(4.0 + 4.0)   # 남은 인력 4 + 이탈 4
+    assert s.tiles[2].drafted == pytest.approx(10.0)               # 소속만 바뀜: 최대 인력 10을 넘지 않음
+
+
+def test_rebels_reinforce_from_recovered_manpower(line):
+    """반란군이 쥔 땅에서 회복된 인력은 매 턴 반란군으로 들어간다. 그 땅 출신 + 남은 인력은 최대 인력을 넘지 않는다."""
+    from economy import recover_manpower
+    from stability import reinforce_rebels
+    s = line([0, 0, 0, 0, 0])
+    unrest(s, [2])
+    war = start_rebellion(s, s.tiles[2])
+    army = next(a for a in s.armies.values() if a.owner == war.attacker)
+    army.composition[2] = 7.0                     # 전사 3
+    s.tiles[2].drafted = 7.0
+    recover_manpower(s.tiles[2], s.cfg)           # 0.25 회복
+    reinforce_rebels(s)
+    assert army.composition[2] == pytest.approx(7.25)
+    assert s.tiles[2].manpower == 0.0 and s.tiles[2].drafted == pytest.approx(7.25)

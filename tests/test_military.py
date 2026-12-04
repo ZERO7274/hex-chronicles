@@ -72,6 +72,16 @@ def test_assign_takes_time(line):
     assert army.transit == 0 and army.location == 2
 
 
+def test_assign_cannot_cross_foreign_land(line):
+    s = line([0, 1, 0, 0, 2])          # 0번 칸은 1번 나라 땅 너머의 떨어진 영토
+    declare(s, 0, 2)
+    stranded = put_army(s, 0, {0: 5}, front=None)
+    assert not assign(s, stranded, 2)
+    assert stranded.front is None
+    home = put_army(s, 0, {2: 5}, front=None)
+    assert assign(s, home, 2) and home.dest == 3
+
+
 def test_assign_at_front_is_instant(line):
     s = line([0, 0, 0, 1, 1])
     army = put_army(s, 0, {2: 10}, front=None)

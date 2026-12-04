@@ -4,6 +4,7 @@
 - 반란이 일어나면 임시 반란 세력(새 국가, origin="rebel")이 생기고, 반란 타일을 점령한 상태로
   소유국과 전쟁(is_rebellion)에 들어간다. 독립에 성공하면 origin="independent"로 바뀐다.
   (AI와 경제 처리는 origin="rebel"인 임시 세력을 건너뛴다.)
+- 함께 일어나는 타일: 반란 타일 옆 1칸 + 거기서 각자 같은 코어를 따라 이어진 땅 (모두 문턱 미만).
 - 반란군 병력 = 반란 타일들의 인력 전부. 기본은 수비, 소유국보다 충분히 강하면 공세.
 - 소유국이 반란 타일을 모두 되찾으면 진압 → 반란 세력 소멸.
 - 반란 세력이 rebel_hold_turns 동안 버티면 성공:
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 from hexmap import bfs_distances
 from mapgen import _nation_name
-from military import _draft, armies_of, combat_power, disband_all, front_forces, wars_of
+from military import _draft, adjacent, armies_of, combat_power, disband_all, front_forces, wars_of
 from ruler import new_ruler
 from state import ATTACK, DEFEND, Army, GameState, Nation, Tile, War
 from war import _fix_capital, _pair, destroy
@@ -61,16 +62,28 @@ def rebellion_chance(state: GameState, tile: Tile) -> float:
 
 
 def _rebel_group(state: GameState, tile: Tile) -> list[Tile]:
-    """같은 소유국·같은 코어·안정도 기준 미만인 이어진 타일들 (수도·점령지 제외)."""
+    """함께 일어나는 타일들. 모두 같은 소유국·안정도 문턱 미만이고 수도·점령지는 빠진다.
+
+    1. 반란 타일과 바로 옆 1칸 (코어와 무관: 불만이 이웃으로 번진다)
+    2. 1의 각 타일에서, 그 타일과 같은 코어인 땅을 따라 이어진 곳 전부 (민족 봉기)
+    """
     thr = state.cfg["stability"]["rebel_threshold"]
     capital = state.nations[tile.owner].capital
 
-    def ok(p):
-        t = state.tile_at(*p)
-        return (t.owner == tile.owner and t.core == tile.core and t.occupied_by is None
-                and t.stability < thr and t.id != capital)
-    dist = bfs_distances(tile.pos, state.rows, state.cols, passable=ok)
-    return [state.tile_at(*p) for p in sorted(dist)]
+    def joins(t: Tile) -> bool:
+        return (t.owner == tile.owner and t.occupied_by is None and t.stability < thr
+                and t.id != capital)
+    if not joins(tile):
+        return []
+    seeds = [tile] + [n for n in adjacent(state, tile) if joins(n)]
+    group = {t.id: t for t in seeds}
+    for seed in seeds:
+        same = lambda p, core=seed.core: (lambda t: joins(t) and t.core == core)(state.tile_at(*p))  # noqa: E731
+        for p in bfs_distances(seed.pos, state.rows, state.cols, passable=same):
+            t = state.tile_at(*p)
+            group.setdefault(t.id, t)
+    rest = sorted((t for t in group.values() if t.id != tile.id), key=lambda t: t.pos)
+    return [tile] + rest
 
 
 def _new_nation(state: GameState, name: str, capital: int, origin: str, parent: int | None) -> Nation:
@@ -95,12 +108,48 @@ def start_rebellion(state: GameState, tile: Tile) -> War | None:
     for t in group:
         _draft(t, army)
         t.occupied_by = rebels.id
+    defected = _defect(state, owner_id, group, army)
     war = War(id=state.next_war_id, attacker=rebels.id, defender=owner_id, start_turn=state.turn,
               is_rebellion=True, rebel_core=tile.core, casualties={rebels.id: 0.0, owner_id: 0.0})
     state.next_war_id += 1
     state.wars[war.id] = war
-    state.log("rebellion", rebels.id, owner_id, tile.id, tiles=[t.id for t in group], war_id=war.id)
+    state.log("rebellion", rebels.id, owner_id, tile.id, tiles=[t.id for t in group], war_id=war.id,
+              defected=round(defected, 2))
     return war
+
+
+def _defect(state: GameState, owner_id: int, group: list[Tile], rebel_army: Army) -> float:
+    """소유국 군대 중 반란 땅 출신 병사 일부가 반란군으로 넘어간다 (소속만 바뀌므로 인력 합계는 그대로).
+
+    비율은 땅마다 불만의 깊이 = (문턱 − 안정도) ÷ (문턱 − 최저 안정도), 반란 확률과 같은 기준.
+    문턱 바로 아래면 거의 남고, 바닥이면 전부 넘어간다. rebel_defect는 전체 배율.
+    """
+    cfg = state.cfg["stability"]
+    thr, lo = cfg["rebel_threshold"], state.cfg["tile"]["stability_min"]
+    frac = {t.id: min(1.0, cfg["rebel_defect"] * max(0.0, thr - t.stability) / (thr - lo)) for t in group}
+    moved = 0.0
+    for army in armies_of(state, owner_id):
+        for tid in frac.keys() & army.composition.keys():
+            n = army.composition[tid] * frac[tid]
+            army.composition[tid] -= n
+            rebel_army.composition[tid] = rebel_army.composition.get(tid, 0.0) + n
+            moved += n
+    return moved
+
+
+def reinforce_rebels(state: GameState) -> None:
+    """반란군이 쥔 땅에서 회복된 인력이 매 턴 반란군으로 들어간다 (전사자를 지역에서 다시 채움).
+    땅마다 '반란군 중 그 땅 출신 + 남은 인력 ≤ 최대 인력'은 그대로 지켜진다 (drafted로 셈)."""
+    for war in state.wars.values():
+        if not (war.active and war.is_rebellion):
+            continue
+        mine = armies_of(state, war.attacker)
+        if not mine:
+            continue
+        army = max(mine, key=lambda a: (a.size, -a.id))
+        for t in state.tiles:
+            if t.occupied_by == war.attacker and t.owner == war.defender:
+                _draft(t, army)
 
 
 def roll_rebellions(state: GameState) -> list[War]:

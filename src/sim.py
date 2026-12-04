@@ -17,6 +17,8 @@
 """
 from __future__ import annotations
 
+import impl_switch  # noqa: F401  (hexmap·ruler·economy 구현 선택. 반드시 가장 먼저)
+
 import argparse
 import time
 from collections.abc import Callable
@@ -149,6 +151,7 @@ def step(s: GameState, agents: dict[int, Agent]) -> None:
     stab.tick_core(s)
 
     # 9. 반란
+    stab.reinforce_rebels(s)
     stab.resolve_rebellions(s)
     stab.roll_rebellions(s)
 

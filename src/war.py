@@ -46,7 +46,9 @@ def declare(state: GameState, a: int, b: int, is_rebellion: bool = False) -> War
     state.wars[war.id] = war
     if not is_rebellion:
         state.nations[a].last_declare_turn = state.turn
-    state.trades.discard(frozenset((a, b)))        # 교역 자동 파기
+    if frozenset((a, b)) in state.trades:          # 교역 자동 파기 (기록에도 남긴다)
+        state.trades.discard(frozenset((a, b)))
+        state.log("trade_end", a, b, reason="war")
     state.log("war", a, b, war_id=war.id, rebellion=is_rebellion)
     return war
 
@@ -59,14 +61,24 @@ def war_score(state: GameState, war: War) -> float:
 
     점령 몫: (공격자가 점령한 방어자 dev ÷ 방어자 총 dev − 반대 방향) × 100
     전투 몫: battle_score_weight × (방어자 사상자 − 공격자 사상자) ÷ 양측 사상자 합
+    전부 점령: 한쪽이 상대 땅을 모두 점령하고 있으면 전투 결과·역점령과 무관하게 ±100 (항복)
     """
     a, b = war.attacker, war.defender
+    all_a, all_b = _holds_all(state, a, b), _holds_all(state, b, a)
+    if all_a != all_b:
+        return 100.0 if all_a else -100.0
     occ_a = sum(t.dev for t in state.tiles if t.owner == b and t.occupied_by == a)
     occ_b = sum(t.dev for t in state.tiles if t.owner == a and t.occupied_by == b)
     occ = 100 * occ_a / max(1, total_dev(state, b)) - 100 * occ_b / max(1, total_dev(state, a))
     ca, cb = war.casualties.get(a, 0.0), war.casualties.get(b, 0.0)
     battle = state.cfg["war"]["battle_score_weight"] * (cb - ca) / (ca + cb) if ca + cb > 0 else 0.0
     return max(-100.0, min(100.0, occ + battle))
+
+
+def _holds_all(state: GameState, side: int, other: int) -> bool:
+    """side가 other의 땅을 모두 점령 중인가."""
+    own = [t for t in state.tiles if t.owner == other]
+    return bool(own) and all(t.occupied_by == side for t in own)
 
 
 def score_for(state: GameState, war: War, nid: int) -> float:
@@ -119,15 +131,15 @@ def make_peace(state: GameState, war: War, winner: int | None = None,
     cfg = state.cfg["war"]
     if winner is not None:
         loser = war.other(winner)
-        size_ratio = total_dev(state, loser) / max(1, total_dev(state, winner))   # 할양 전 체급
+        size_ratio = total_dev(state, loser) / max(1, total_dev(state, winner))   # 할양 전 체급 (총 dev)
         for t in tiles:
             t.owner, t.occupied_by, t.core_progress = winner, None, 0.0
             state.log("cede", winner, loser, t.id)
         state.nations[loser].treasury -= reparations
         state.nations[winner].treasury += reparations
-        # 기세: 상대가 나보다 클수록 크게 오른다
+        # 기세: 체급비의 거듭제곱 (3제곱이면 비슷한 상대 = 기본값, 절반 = 1/8, 1.5배 = 3.4배)
         w, lo = state.nations[winner], state.nations[loser]
-        gain = cfg["momentum_gain"] * max(0.25, min(4.0, size_ratio))
+        gain = cfg["momentum_gain"] * min(4.0, size_ratio) ** cfg["momentum_exponent"]
         w.momentum = min(cfg["momentum_max"], w.momentum + gain)
         lo.momentum = max(0.0, lo.momentum - cfg["momentum_loss"])
 
@@ -170,5 +182,8 @@ def destroy(state: GameState, nid: int) -> None:
     for t in state.tiles:
         if t.occupied_by == nid:
             t.occupied_by = None
-    state.trades = {p for p in state.trades if nid not in p}
+    for pair in sorted((p for p in state.trades if nid in p), key=sorted):
+        state.trades.discard(pair)
+        a, b = sorted(pair)
+        state.log("trade_end", a, b, reason="destroyed")
     state.log("destroyed", nid)

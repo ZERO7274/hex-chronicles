@@ -19,11 +19,31 @@ def controller(tile: Tile) -> int | None:
 
 
 def adjacent(state: GameState, tile: Tile) -> list[Tile]:
-    return [state.tile_at(r, c) for r, c in neighbors(tile.r, tile.c, state.rows, state.cols)]
+    """이웃 타일. 지도는 바뀌지 않으므로 게임마다 한 번만 계산해 둔다 (속도). 돌려받은 목록은 고치지 말 것."""
+    adj = state.__dict__.get("_adj_cache")
+    if adj is None:
+        adj = [[state.tile_at(r, c) for r, c in neighbors(t.r, t.c, state.rows, state.cols)] for t in state.tiles]
+        assert all(t.id == i for i, t in enumerate(state.tiles))
+        state._adj_cache = adj
+    return adj[tile.id]
 
 
 def active_wars(state: GameState) -> list[War]:
-    return [w for w in state.wars.values() if w.active]
+    """진행 중인 전쟁 (선포 순서).
+
+    끝난 전쟁은 다시 시작되지 않고 state.wars에서 지워지지도 않으므로, 진행 중일 수 있는 전쟁 번호만
+    기억해 두고 새로 생긴 전쟁만 더한다 (게임 후반에는 전쟁이 수백 개라 매번 전부 훑으면 느리다).
+    """
+    from itertools import islice
+    wars = state.wars
+    seen, cand = state.__dict__.get("_war_scan", (0, []))
+    if len(wars) < seen:                                   # 안전장치: 전쟁이 지워진 경우 처음부터
+        seen, cand = 0, []
+    if len(wars) > seen:
+        cand = cand + list(islice(wars, seen, None))
+    cand = [i for i in cand if wars[i].active]
+    state._war_scan = (len(wars), cand)
+    return [wars[i] for i in cand]
 
 
 def wars_of(state: GameState, nid: int) -> list[War]:
@@ -166,19 +186,31 @@ def merge(state: GameState, a: Army, b: Army) -> bool:
     return True
 
 
-def assign(state: GameState, army: Army, enemy: int, stance: str | None = None) -> bool:
-    """army를 enemy 전선에 배치한다. 가장 가까운 내 전선 타일까지 (거리 ÷ 행군 속도) 턴이 걸린다."""
+def route_to_front(state: GameState, army: Army, enemy: int) -> tuple[int, int] | None:
+    """army가 enemy 전선까지 갈 수 있는 가장 가까운 전선 타일: (거리, 타일 id).
+
+    내가 쥐고 있는 땅(내 땅 + 내가 점령한 땅)만 지나갈 수 있다. 남의 땅을 가로지를 수 없으므로
+    떨어진 영토에 있는 군대는 그 영토와 맞닿은 상대에게만 갈 수 있다. 길이 없으면 None.
+    """
     fronts = front_tiles(state, army.owner, enemy)
     if not fronts:
-        return False
+        return None
     here = state.tiles[army.location]
     mine = lambda p: controller(state.tile_at(*p)) == army.owner     # noqa: E731
     dist = bfs_distances(here.pos, state.rows, state.cols, passable=mine)
     options = [(dist[f.pos], f.id) for f in fronts if f.pos in dist]
-    if not options:   # 내 땅으로 이어져 있지 않으면 직선 거리
-        plain = bfs_distances(here.pos, state.rows, state.cols)
-        options = [(plain[f.pos], f.id) for f in fronts]
-    d, dest = min(options)
+    return min(options) if options else None
+
+
+def assign(state: GameState, army: Army, enemy: int, stance: str | None = None) -> bool:
+    """army를 enemy 전선에 배치한다. 가장 가까운 내 전선 타일까지 (거리 ÷ 행군 속도) 턴이 걸린다.
+
+    내 땅으로 이어진 길이 없으면 배치할 수 없다 (False).
+    """
+    route = route_to_front(state, army, enemy)
+    if route is None:
+        return False
+    d, dest = route
     army.front, army.dest = enemy, dest
     army.transit = math.ceil(d / state.cfg["military"]["march_speed"])
     if army.transit == 0:

@@ -2,6 +2,8 @@
 
 rows=1이면 육각 격자에서 이웃이 왼쪽·오른쪽뿐이라 거리 = 열 차이가 되어 계산이 쉽다.
 """
+import impl_switch  # noqa: F401  (hexmap·ruler·economy 구현 선택. 반드시 가장 먼저)
+
 import random
 
 import pytest
@@ -15,14 +17,14 @@ FIXED = {
                  "defend_bonus": 1.25, "occupy_ratio": 1.2, "uncontested_occupy": 1,
                  "occupy_stability_drop": 2.0, "plunder_coef": 2.0},
     "war": {"truce_turns": 20, "battle_score_weight": 30, "reparation_per_point": 2.0,
-            "momentum_gain": 0.2, "momentum_loss": 0.1, "momentum_max": 1.0},
+            "momentum_gain": 0.2, "momentum_exponent": 3.0, "momentum_loss": 0.1, "momentum_max": 1.0},
     "tile": {"dev_min": 1, "dev_max": 10, "stability_min": 1, "stability_max": 10},
     "diplomacy": {"trade_income_frac": 0.05, "proposal_cooldown": 8, "spy_upkeep": 0.5,
                   "spy_gain": 0.05, "spy_max": 0.3, "spy_catch": 0.03, "acc_border": 0.4,
-                  "acc_far": 0.1, "acc_trade": 0.3, "info_noise": 0.5, "info_period": 4},
+                  "acc_far": 0.1, "acc_trade": 0.3, "info_noise": 0.5, "info_period": 4, "info_smooth": 5},
     "stability": {"momentum_decay": 0.005, "core_rate": 0.0125, "core_momentum_mult": 1.0,
                   "rebel_threshold": 4.0, "rebel_base": 0.02, "rebel_momentum_reduce": 0.5,
-                  "rebel_hold_turns": 20, "new_nation_stability": 10.0,
+                  "rebel_hold_turns": 20, "rebel_defect": 1.0, "new_nation_stability": 10.0,
                   "new_nation_treasury": 50.0},
 }
 

@@ -32,6 +32,8 @@ def test_declare_cancels_trade(line):
     s.trades.add(frozenset((0, 1)))
     declare(s, 0, 1)
     assert frozenset((0, 1)) not in s.trades
+    ends = [e for e in s.events if e["type"] == "trade_end"]
+    assert len(ends) == 1 and ends[0]["detail"]["reason"] == "war"     # 기록에도 남는다 (예전에는 조용히 사라짐)
 
 
 # ---------------------------------------------------------------- 전쟁 점수
@@ -48,6 +50,18 @@ def test_war_score(line):
     assert war_score(s, war) == pytest.approx(100)          # 상한
 
 
+def test_full_occupation_is_100(line):
+    s = line([0, 0, 1, 1])
+    war = declare(s, 0, 1)
+    occupy(s, [2], 0)
+    s.tiles[1].occupied_by = 1                              # 서로 한 칸씩
+    war.casualties = {0: 40.0, 1: 0.0}                      # 전투는 0번 완패 (−30)
+    assert war_score(s, war) == pytest.approx(50 - 50 - 30)
+    occupy(s, [3], 0)                                       # 1번 땅을 모두 점령: 항복
+    assert war_score(s, war) == pytest.approx(100)
+    assert score_for(s, war, 1) == pytest.approx(-100)
+
+
 # ---------------------------------------------------------------- 강화
 
 def test_cede_peace(line):
@@ -61,7 +75,7 @@ def test_cede_peace(line):
     assert not war.active and war.result == "attacker"
     assert s.truces[(0, 1)] == 20
     assert s.armies == {} and s.tiles[1].manpower == pytest.approx(10)   # 해산 후 복귀
-    assert s.nations[0].momentum == pytest.approx(0.2 * 6 / 4)          # 상대가 더 컸음
+    assert s.nations[0].momentum == pytest.approx(0.2 * (6 / 4) ** 3)   # 상대가 1.5배: 기본값 × 1.5³
 
 
 def test_demand_over_score_rejected(line):

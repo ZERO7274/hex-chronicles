@@ -1,15 +1,23 @@
 # 규칙 수치 초기값. SPEC.md의 각 절과 대응한다.
 # 수치는 자유롭게 조정하되, 규칙 자체를 바꿀 때는 SPEC.md도 함께 고친다.
 
+[impl]
+# 어느 구현을 쓸지: "mine" = src/의 직접 작성 버전, "reference" = src/reference/의 AI 참고 구현
+# 직접 작성을 마친 모듈부터 "mine"으로 바꾼다. (환경 변수 HEX_IMPL이 있으면 그 값이 우선)
+hexmap = "reference"
+ruler = "reference"
+economy = "reference"
+db_sql = "reference"      # 기록 계층의 SQL (CREATE TABLE, INSERT). src/db_sql.py를 다 쓰면 "mine"
+
 [game]
 turns = 1200              # 1턴 = 3개월, 300년
 turns_per_year = 4
 
 [map]
-rows = 10
+rows = 15
 cols = 20
-nations = 15
-river_count = 3           # 강 줄기 수
+nations = 20               # 학습 개체 수의 기본값도 이 값 (한 판에 개체 20개를 모두 평가)
+river_count = 4           # 강 줄기 수 (300칸 기준. 200칸일 때 3)
 river_min_len = 6
 river_max_len = 14
 capital_min_dist = 3      # 수도끼리 최소 거리
@@ -50,7 +58,8 @@ plunder_coef = 2.0        # 약탈금 = 계수 × dev
 truce_turns = 20          # 휴전 5년
 battle_score_weight = 30  # 전쟁 점수 중 전투 결과 몫의 최대치
 reparation_per_point = 2.0   # 전쟁 점수 1점당 배상금
-momentum_gain = 0.2       # 승리 시 기세 상승 기본값 (상대가 클수록 배율 증가)
+momentum_gain = 0.1       # 승리 시 기세 상승 기본값 (상대가 클수록 배율 증가). 0.1: 명군 대 암군(1.5~1.9배)은 2~3번 이겨야 최대, 2.15배 이상을 꺾으면 한 번에 최대
+momentum_exponent = 3.0   # 상승폭 = momentum_gain × 체급비^이 값 (체급비 = 상대 dev ÷ 내 dev). 3: 비슷하면 적당히, 약자 상대는 거의 0, 강적 상대는 크게
 momentum_loss = 0.1       # 패배 시 기세 감소
 momentum_max = 1.0
 
@@ -66,15 +75,17 @@ acc_far = 0.1             # 그 밖의 나라
 acc_trade = 0.3           # 같은 교역망이면 추가
 info_noise = 0.5          # 오차 범위 = ±info_noise × (1 − 정확도)
 info_period = 4           # 정보 추정치를 새로 뽑는 주기 (턴). 그 사이에는 같은 오차가 유지됨
+info_smooth = 5           # 오차 = 최근 이만큼의 주기(5년)에 뽑은 난수의 평균. 착각이 몇 년에 걸쳐 서서히 변함 (1이면 해마다 따로)
 
 [stability]
 momentum_decay = 0.005    # 매 턴 기세 감소 (절대값)
-core_rate = 0.0125        # 비코어 소유 타일의 턴당 코어 진행 (80턴 = 20년)
+core_rate = 0.005         # 비코어 소유 타일의 턴당 코어 진행 (200턴 = 50년, 두 세대. 기세 최대면 25년)
 core_momentum_mult = 1.0  # 진행 속도 × (1 + 기세 × 이 값)
-rebel_threshold = 4.0     # 안정도가 이 값보다 낮으면 반란 가능
+rebel_threshold = 6.0     # 안정도가 이 값보다 낮으면 반란 가능 (5 이하. 코어·비코어 공통)
 rebel_base = 0.02         # 안정도 1일 때 턴당 반란 확률 (타일별)
 rebel_momentum_reduce = 0.5   # 확률 × (1 − min(기세,1) × 이 값)
 rebel_hold_turns = 20     # 반란군이 이만큼 버티면 성공 (5년)
+rebel_defect = 1.0        # 반란 시 소유국 군대에서 반란 땅 출신 병사가 넘어가는 비율 = 이 값 × (문턱 − 안정도) ÷ (문턱 − 최저). 안정도 5 → 20%, 3 → 60%, 1 → 100%
 new_nation_stability = 10.0   # 독립·부활·반환에 성공한 땅의 안정도 (새 정권의 정통성)
 new_nation_treasury = 50.0    # 독립·부활한 나라의 시작 국고
 

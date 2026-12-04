@@ -1,9 +1,8 @@
 """외교와 정보: 교역, 첩자, 정보 정확도, 인식된 값.  SPEC.md 11절."""
 from __future__ import annotations
 
+import hashlib
 import math
-import random
-import zlib
 
 from military import war_between
 from state import GameState
@@ -48,7 +47,7 @@ def cancel_trade(state: GameState, a: int, b: int) -> bool:
     if pair not in state.trades:
         return False
     state.trades.discard(pair)
-    state.log("trade_end", a, b)
+    state.log("trade_end", a, b, reason="cancel")      # a가 파기한 쪽
     return True
 
 
@@ -131,21 +130,42 @@ def accuracy(state: GameState, observer: int, target: int) -> float:
     return min(1.0, acc)
 
 
+def _draw(state: GameState, period: int, observer: int, target: int, stat: str) -> float:
+    """(지도, 정보 주기, 관찰국, 대상국, 항목)마다 고정된 −1~1 균등 난수."""
+    key = f"{state.seed}:{period}:{observer}:{target}:{stat}".encode()
+    h = int.from_bytes(hashlib.blake2b(key, digest_size=8).digest(), "big")
+    return 2.0 * h / 2 ** 64 - 1.0
+
+
 def noise_factor(state: GameState, observer: int, target: int, stat: str,
                  acc: float | None = None) -> float:
-    """(관찰국, 대상국, 항목, 정보 주기)마다 고정된 오차 배율.
+    """인식 오차 배율 = 1 + 범위 × e,  범위 = info_noise × (1 − 정확도).
 
-    정보 추정치는 info_period 턴(기본 4턴 = 1년)마다 새로 뽑는다. 그 사이에는 같은 오차가 유지된다.
+    e는 정보 주기(info_period 턴 = 1년)마다 새로 뽑는 난수의 최근 info_smooth개(5년) 평균이다.
+    해마다 가장 오래된 하나만 바뀌므로 착각이 몇 년에 걸쳐 서서히 움직인다 (예전에는 해마다 따로 뽑아 출렁였다).
+    평균은 퍼짐이 줄어드므로 √개수를 곱해 평소 크기를 균등 난수 하나와 같게 맞추고, ±1을 넘으면 자른다.
+    오차는 실제 값에 곱하는 배율이라 누적되지 않고, 정확도가 오르면 범위는 바로 줄어든다.
     acc를 주면 정확도를 다시 계산하지 않는다 (AI가 턴마다 미리 계산해 둔 값을 쓸 때).
     """
     if observer == target:
         return 1.0
     if acc is None:
         acc = accuracy(state, observer, target)
-    period = state.turn // state.cfg["diplomacy"]["info_period"]
-    key = f"{state.seed}:{period}:{observer}:{target}:{stat}".encode()
-    spread = state.cfg["diplomacy"]["info_noise"] * (1 - acc)
-    return 1 + random.Random(zlib.crc32(key)).uniform(-spread, spread)
+    cfg = state.cfg["diplomacy"]
+    period = state.turn // cfg["info_period"]
+    # 같은 정보 주기 안에서는 같은 값: 한 번 계산해 저장해 두고 다시 쓴다 (속도). 주기가 바뀌면 비운다.
+    period_cache = state.__dict__.get("_noise_cache")
+    if period_cache is None or period_cache[0] != period:
+        period_cache = (period, {})
+        state._noise_cache = period_cache
+    key = (observer, target, stat)
+    e = period_cache[1].get(key)
+    if e is None:
+        k = max(1, int(cfg["info_smooth"]))
+        e = sum(_draw(state, period - i, observer, target, stat) for i in range(k)) / math.sqrt(k)
+        e = max(-1.0, min(1.0, e))
+        period_cache[1][key] = e
+    return 1 + cfg["info_noise"] * (1 - acc) * e
 
 
 def perceive(state: GameState, observer: int, target: int, stat: str, true_value: float,
