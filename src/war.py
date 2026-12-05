@@ -117,14 +117,17 @@ def _fix_capital(state: GameState, nid: int) -> None:
 
 
 def make_peace(state: GameState, war: War, winner: int | None = None,
-               tiles: list[Tile] | None = None, reparations: float = 0.0) -> bool:
-    """강화를 적용한다. winner가 None이면 백지 강화. 요구가 전쟁 점수를 넘으면 False."""
+               tiles: list[Tile] | None = None, reparations: float = 0.0, force: bool = False) -> bool:
+    """강화를 적용한다. winner가 None이면 백지 강화. 요구가 전쟁 점수를 넘으면 False.
+    force: 항복(capitulate). 점수와 무관하게 winner가 점령 중인 땅을 넘긴다."""
     tiles = tiles or []
     if not war.active:
         return False
     if winner is None and (tiles or reparations):
         return False
-    if winner is not None and not valid_demand(state, war, winner, tiles, reparations):
+    if winner is not None and not force and not valid_demand(state, war, winner, tiles, reparations):
+        return False
+    if force and any(t.owner != war.other(winner) or t.occupied_by != winner for t in tiles):
         return False
 
     a, b = war.attacker, war.defender
@@ -162,6 +165,30 @@ def make_peace(state: GameState, war: War, winner: int | None = None,
             disband_all(state, side)
     for side in (a, b):
         _fix_capital(state, side)
+    return True
+
+
+def capitulate(state: GameState, nid: int) -> bool:
+    """내 땅이 모두 적국에 점령당하면 항복한다. 여러 나라가 나눠 점령한 경우도 (점령국마다 자기가 점령한 땅을 받는다).
+
+    한 나라가 다 점령하면 전쟁 점수 100(항복)으로 이미 끝나지만, 나눠 점령하면 어느 쪽도 100이 안 되어
+    땅도 수입도 없는 나라가 모든 강화를 거부한 채 수십 년 버텼다. 반란군이 점령한 땅이 있으면 반란 처리에 맡긴다.
+    """
+    nation = state.nations.get(nid)
+    if nation is None or not nation.alive or nation.origin == "rebel":
+        return False
+    own = [t for t in state.tiles if t.owner == nid]
+    wars = {w.other(nid): w for w in wars_of(state, nid) if not w.is_rebellion}
+    if not own or any(t.occupied_by is None or t.occupied_by not in wars for t in own):
+        return False
+    for occupier, war in sorted(wars.items()):
+        if not war.active:
+            continue
+        taken = [t for t in own if t.occupied_by == occupier]
+        if taken:
+            make_peace(state, war, occupier, taken, force=True)
+        else:
+            make_peace(state, war)
     return True
 
 

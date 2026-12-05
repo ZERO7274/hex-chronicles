@@ -42,6 +42,52 @@ def tick_core(state: GameState) -> None:
             state.log("core", t.owner, old, t.id)
 
 
+# ---------------------------------------------------------------- 전쟁 피로도
+
+
+def at_interstate_war(state: GameState, nid: int) -> bool:
+    return any(not w.is_rebellion for w in wars_of(state, nid))
+
+
+def tick_exhaustion(state: GameState) -> None:
+    """전쟁이 길어질수록 양쪽 모두 손해가 커지게 한다 (아무 일도 없이 굳은 전쟁도 공짜가 아니다).
+
+    전쟁 중(반란 제외): 피로도 += gain × 전쟁 수 + occupied × (내 땅 중 점령당한 비율)  (max에서 자름),
+                       점령 안 된 내 땅의 안정도 −= stability × 피로도  (floor 밑으로는 안 내림)
+                       수입 감소는 경제 단계에서 (sim.step, war_income_penalty)
+    평화:              피로도 −= decay (0 아래로는 내려가지 않음)
+    """
+    cfg = state.cfg["stability"]
+    lo = max(state.cfg["tile"]["stability_min"], cfg["exhaustion_stability_floor"])
+    owned: dict[int, list[Tile]] = {}
+    for t in state.tiles:
+        if t.owner is not None:
+            owned.setdefault(t.owner, []).append(t)
+    for n in state.nations.values():
+        if not n.alive or n.origin == "rebel":
+            continue
+        own = owned.get(n.id, [])
+        wars = sum(1 for w in wars_of(state, n.id) if not w.is_rebellion)
+        if not own or not wars:
+            n.exhaustion = max(0.0, n.exhaustion - cfg["exhaustion_decay"])
+            continue
+        lost = sum(1 for t in own if t.occupied_by is not None) / len(own)
+        # 동시에 벌이는 전쟁이 많을수록 빨리 쌓인다 (예전: 나라 단위라 두 번째 전쟁부터는 피로도가 공짜였다)
+        n.exhaustion = min(cfg["exhaustion_max"],
+                           n.exhaustion + cfg["exhaustion_gain"] * wars + cfg["exhaustion_occupied"] * lost)
+        drop = cfg["exhaustion_stability"] * n.exhaustion
+        for t in own:
+            if t.occupied_by is None and t.stability > lo:
+                t.stability = max(lo, t.stability - drop)
+
+
+def war_income_penalty(state: GameState, nid: int, income: float) -> float:
+    """전쟁 중 피로도로 줄어드는 이번 턴 수입."""
+    if not at_interstate_war(state, nid):
+        return 0.0
+    return state.cfg["stability"]["exhaustion_income"] * state.nations[nid].exhaustion * max(0.0, income)
+
+
 # ---------------------------------------------------------------- 반란 발생
 
 

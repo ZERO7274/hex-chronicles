@@ -124,3 +124,24 @@ def test_ceding_everything_destroys(line):
     assert make_peace(s, war, winner=0, tiles=[s.tiles[2], s.tiles[3]])
     assert not s.nations[1].alive and s.nations[1].destroyed_turn == 0
     assert any(e["type"] == "destroyed" for e in s.events)
+
+
+def test_capitulate_when_split_occupied(line):
+    """여러 나라가 나눠 점령해도 땅을 모두 잃으면 항복: 점령국마다 자기가 점령한 땅을 받는다 (점수와 무관)."""
+    from war import capitulate
+    s = line([0, 1, 1, 2])
+    w1, w2 = declare(s, 0, 1), declare(s, 2, 1)
+    s.turn += 1
+    s.tiles[1].occupied_by, s.tiles[2].occupied_by = 0, 2
+    w1.casualties = {0: 50.0, 1: 0.0}                      # 전투는 0번 완패: 점수로는 할양 못 함
+    assert capitulate(s, 1)
+    assert s.tiles[1].owner == 0 and s.tiles[2].owner == 2
+    assert not s.nations[1].alive and not w1.active and not w2.active
+
+
+def test_no_capitulation_while_land_remains(line):
+    from war import capitulate
+    s = line([0, 1, 1, 1])
+    declare(s, 0, 1)
+    s.tiles[1].occupied_by = 0
+    assert not capitulate(s, 1) and s.nations[1].alive

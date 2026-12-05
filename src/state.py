@@ -59,6 +59,7 @@ class Nation:
     last_declare_turn: int = -1    # 선포는 턴당 1회
     origin: str = "initial"        # initial / rebel / revived
     parent: int | None = None      # 반란으로 생긴 나라라면 원래 나라
+    exhaustion: float = 0.0        # 전쟁 피로도: 전쟁 중 쌓이고 평화 때 줄어든다. 전쟁 중 안정도를 깎는다
 
 
 ATTACK = "attack"

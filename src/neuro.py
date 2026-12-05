@@ -37,8 +37,10 @@ SIGNED_SCALE = {"aggression": 20.0}     # 부호 있는 가중치: 기본값 + �
 BOUND = 5.0                             # 최종 위치 x의 안전 범위 (범위 성능 시험으로 ±3 너머의 이득이 없음을 확인)
 ADJ = 2.0                               # 상황별 조정의 최대 폭
 
-FEATURES = ["power_share", "rank", "treasury", "at_war", "war_score", "threat", "noncore", "stability", "momentum"]
+FEATURES = ["power_share", "rank", "treasury", "at_war", "war_score", "threat", "noncore", "stability", "momentum",
+            "threat_busy"]
 N_W, N_F = len(NAMES), len(FEATURES)
+OLD_N_F = 9                             # threat_busy를 더하기 전 (neuro1~3): 불러올 때 그 입력의 연결을 0으로 채운다
 
 
 # ------------------------------------------------------------------ 가중치 ↔ 위치
@@ -56,9 +58,26 @@ def encode_w(w: dict[str, float]) -> np.ndarray:
 
 # ------------------------------------------------------------------ 유전자 배치
 
-def genome_size(hidden: int) -> int:
-    """[b (13)] [W 직통 (13×9)] [W1 (hidden×9)] [c1 (hidden)] [W2 (13×hidden)]"""
-    return N_W + N_W * N_F + hidden * (N_F + 1 + N_W)
+def genome_size(hidden: int, n_f: int = N_F) -> int:
+    """[b (13)] [W 직통 (13×입력 수)] [W1 (hidden×입력 수)] [c1 (hidden)] [W2 (13×hidden)]"""
+    return N_W + N_W * n_f + hidden * (n_f + 1 + N_W)
+
+
+def upgrade_genome(genome, hidden: int) -> np.ndarray:
+    """입력이 OLD_N_F개이던 유전자에 새 입력(threat_busy)의 연결을 0으로 끼워 넣는다. 행동은 원래와 완전히 같다."""
+    g = np.asarray(genome, dtype=float)
+    if len(g) == genome_size(hidden):
+        return g
+    assert len(g) == genome_size(hidden, OLD_N_F), "유전자 길이가 맞지 않는다"
+    add = N_F - OLD_N_F
+    i = N_W
+    b = g[:i]
+    w = g[i:i + N_W * OLD_N_F].reshape(N_W, OLD_N_F); i += N_W * OLD_N_F
+    parts = [b, np.hstack([w, np.zeros((N_W, add))]).ravel()]
+    if hidden:
+        w1 = g[i:i + hidden * OLD_N_F].reshape(hidden, OLD_N_F); i += hidden * OLD_N_F
+        parts += [np.hstack([w1, np.zeros((hidden, add))]).ravel(), g[i:]]
+    return np.concatenate(parts)
 
 
 def initial_genome(start: dict[str, float], hidden: int, rng: np.random.Generator | None = None) -> np.ndarray:
@@ -142,7 +161,22 @@ def features(agent: HeuristicAgent, s, ctx, nid: int) -> np.ndarray:
         sum(1 for t in own if t.core != nid) / len(own) if own else 0.0,    # 비코어 비율
         (sum(t.stability for t in own) / len(own) / 10) if own else 0.0,    # 평균 안정도
         min(1.0, n.momentum),                                                # 기세
+        _threat_busy(agent, s, ctx, nid),                                    # 가장 위협적인 이웃이 다른 전쟁에 묶인 정도
     ])
+
+
+def _threat_busy(agent: HeuristicAgent, s, ctx, nid: int) -> float:
+    """전력 전체로 가장 위협적인 이웃의 전력 중 다른 전쟁에 묶인 비율 (0~1). 이웃이 없으면 0."""
+    best, best_total = None, 0.0
+    for j in ctx.nbrs[nid]:
+        if s.nations[j].origin == "rebel":
+            continue
+        total = ctx.seen(s, nid, j, "manpower", ctx.manpower[j]) + ctx.seen(s, nid, j, "army", ctx.army[j])
+        if best is None or total > best_total:
+            best, best_total = j, total
+    if best is None or best_total <= 0:
+        return 0.0
+    return min(1.0, agent.tied_up(s, ctx, nid, best) / best_total)
 
 
 # ------------------------------------------------------------------ AI
@@ -152,7 +186,7 @@ class NeuroAgent(HeuristicAgent):
 
     def __init__(self, genome, hidden: int = 0, trace: bool = False):
         super().__init__()
-        self.genome = np.asarray(genome, dtype=float)
+        self.genome = upgrade_genome(genome, hidden)
         self.hidden = hidden
         self.trace = [] if trace else None          # 분석용: (턴, 입력, 위치) 기록
         self._turn = None
@@ -195,5 +229,6 @@ def load_spec(path) -> object:
     path = Path(path)
     if path.suffix == ".json":
         d = json.loads(path.read_text(encoding="utf-8"))
-        return ("neuro", tuple(d["genome"]), int(d["hidden"]))
+        hidden = int(d["hidden"])
+        return ("neuro", tuple(upgrade_genome(d["genome"], hidden)), hidden)   # 옛 입력 9개 유전자도 그대로 쓸 수 있게
     return load_weights(path)

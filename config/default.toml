@@ -46,7 +46,7 @@ bankrupt_stability_drop = 0.2   # 국고 < 0일 때 매 턴 전국 안정도 하
 
 [military]
 march_speed = 2           # 턴당 이동 타일 수 (전선 배치·이동 시간)
-upkeep_per_troop = 0.2    # 병력 1당 턴당 유지비. 전면 동원 시 남는 수입(타일당 A=0.5)보다 커야 전쟁이 국고를 깎는다
+upkeep_per_troop = 0.4    # 병력 1당 턴당 유지비 (0.2 → 0.4: 초반 1칸 이웃 삼키기와 패권국 성장이 늦어짐, EXPERIMENTS 규칙 변경 6). 전면 동원 시 남는 수입(타일당 A=0.5)보다 커야 전쟁이 국고를 깎는다
 base_loss = 0.10          # 전투 1턴 기본 손실률 (상대 전투력 비중을 곱함)
 defend_bonus = 1.25       # 수비 태세 전투력 배율
 occupy_ratio = 1.2        # 공세 쪽 전투력이 상대의 이 배율 이상이면 타일 1개 점령
@@ -88,6 +88,13 @@ rebel_hold_turns = 20     # 반란군이 이만큼 버티면 성공 (5년)
 rebel_defect = 1.0        # 반란 시 소유국 군대에서 반란 땅 출신 병사가 넘어가는 비율 = 이 값 × (문턱 − 안정도) ÷ (문턱 − 최저). 안정도 5 → 20%, 3 → 60%, 1 → 100%
 new_nation_stability = 10.0   # 독립·부활·반환에 성공한 땅의 안정도 (새 정권의 정통성)
 new_nation_treasury = 50.0    # 독립·부활한 나라의 시작 국고
+exhaustion_gain = 0.01        # 전쟁 피로도(0~최대): 전쟁(반란 제외) 하나당 매 턴 증가 (전쟁 하나면 25년에 1, 동시에 둘이면 두 배 속도)
+exhaustion_occupied = 0.02    # 추가 증가 = 이 값 × 내 땅 중 점령당한 비율 (다 점령당하면 기본의 3배 속도)
+exhaustion_max = 1.0          # 상한
+exhaustion_decay = 0.02       # 평화 때 매 턴 감소 (최대에서 12.5년이면 회복)
+exhaustion_income = 0.0       # 전쟁 중 수입 감소 비율 = 이 값 × 피로도 (전시 세금·교역 차질·징발)
+exhaustion_stability = 0.05   # 전쟁 중 내 땅(점령 안 된 곳) 안정도가 매 턴 이 값 × 피로도만큼 떨어진다
+exhaustion_stability_floor = 1.0   # 피로도만으로는 안정도가 이 값 밑으로 떨어지지 않는다
 
 [ruler]
 reign_mu = 2.8466         # 재위 기간(년) = exp(gauss(mu, sigma))

@@ -128,3 +128,22 @@ def test_load_spec_reads_toml_and_json(tmp_path):
     p.write_text(json.dumps({"genome": [0.0] * neuro.genome_size(0), "hidden": 0}), encoding="utf-8")
     kind, genome, hidden = neuro.load_spec(p)
     assert kind == "neuro" and hidden == 0 and len(genome) == neuro.genome_size(0)
+
+
+def test_old_genome_upgrades_without_changing_behavior():
+    """입력 9개(neuro1~3) 유전자에 새 입력 연결 0을 끼우면, 새 입력이 무엇이든 행동이 같다."""
+    rng = np.random.default_rng(3)
+    old = rng.normal(0, 0.5, neuro.genome_size(4, neuro.OLD_N_F))
+    new = neuro.upgrade_genome(old, 4)
+    assert len(new) == neuro.genome_size(4)
+    b, w, w1, c1, w2 = neuro.N_W, None, None, None, None
+    for f9 in rng.uniform(-1, 1, (10, neuro.OLD_N_F)):
+        f10 = np.append(f9, rng.uniform(0, 1))
+        bo, wo, w1o, c1o, w2o = (old[:neuro.N_W], old[neuro.N_W:neuro.N_W + 13 * 9].reshape(13, 9), None, None, None)
+        i = neuro.N_W + 13 * 9
+        w1o = old[i:i + 4 * 9].reshape(4, 9); i += 36
+        c1o = old[i:i + 4]; i += 4
+        w2o = old[i:].reshape(13, 4)
+        raw = wo @ f9 + w2o @ np.tanh(w1o @ f9 + c1o)
+        expect = bo + neuro.ADJ * np.tanh(raw / neuro.ADJ)
+        assert np.allclose(neuro.position(new, 4, f10), expect)

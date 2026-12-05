@@ -124,11 +124,14 @@ def step(s: GameState, agents: dict[int, Agent]) -> None:
                 dip.set_cooldown(s, "peace", nid, other)
         else:
             dip.set_cooldown(s, "peace", nid, other)
+    for nid in nids:                                  # 땅을 모두 점령당한 나라는 항복 (여러 나라가 나눠 점령해도)
+        war_mod.capitulate(s, nid)
 
     # 7. 경제
     income = {nid: eco.collect_income(s, s.nations[nid]) for nid in nids}
     for nid in nids:
         n = s.nations[nid]
+        n.treasury -= stab.war_income_penalty(s, nid, income[nid])
         n.treasury += dip.trade_income(s, nid, income)
         n.treasury -= mil.army_upkeep(s, nid) + dip.spy_upkeep(s, nid)
     for nid in nids:
@@ -146,9 +149,10 @@ def step(s: GameState, agents: dict[int, Agent]) -> None:
     dip.tick_spies(s)
     dip.prune_trades(s)
 
-    # 8. 기세, 코어
+    # 8. 기세, 코어, 전쟁 피로도
     stab.tick_momentum(s)
     stab.tick_core(s)
+    stab.tick_exhaustion(s)
 
     # 9. 반란
     stab.reinforce_rebels(s)

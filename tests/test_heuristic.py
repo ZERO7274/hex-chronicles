@@ -99,4 +99,120 @@ def test_continue_value_counts_only_this_fronts_army(line):
     w2 = declare(s, 2, 0)
     s.armies[0] = Army(id=0, owner=0, location=1, composition={1: 10.0}, front=1)
     s.tiles[1].manpower, s.tiles[1].drafted = 0.0, 10.0
-    assert HeuristicAgent()._continue_value(s, context(s), 0, w2) == 0.0   # 2번 전선에는 병력이 없음
+    a, ctx = HeuristicAgent(), context(s)
+    # 2번 전선에는 병력이 없음: 남는 것은 전쟁 피로도 비용뿐 (두 전쟁이 나눠 진다)
+    assert a._continue_value(s, ctx, 0, w2) == pytest.approx(-a.exhaustion_cost(s, ctx, 0))
+
+
+def test_frozen_war_is_not_free(line):
+    """점령할 땅도 전선 병력도 없는 굳은 전쟁: 피로도 비용 때문에 계속 싸울 가치가 음수 → 지는 쪽이 백지 강화를 낸다.
+    (예전에는 0이라 아무도 강화를 내지 않고 수십 년 이어졌다)"""
+    from ai.heuristic import context
+    from state import War
+    s = line([0, None, 1])                       # 빈 땅을 사이에 둔 두 나라: 서로 점령할 땅이 없다
+    s.nations[0].treasury = s.nations[1].treasury = 1000.0
+    war = s.wars[0] = War(id=0, attacker=0, defender=1, start_turn=0)   # 선포 뒤 사이 땅을 잃은 상황
+    a, ctx = HeuristicAgent(), context(s)
+    assert a._continue_value(s, ctx, 1, war) < 0
+    assert a._peace_offer(s, ctx, 1, war) == ("peace", war.id, None, [], 0.0)     # 점수 0인 쪽도 백지 강화를 낸다
+
+
+def test_army_moves_from_overstaffed_front(line):
+    """한 전선에 필요보다 훨씬 많은 군대가 있고 다른 전선이 비었으면 떼어 내어 보낸다
+    (예전: 한 번 맡은 전선에 영원히 묶이고 모집도 막혀 새 전선이 무방비였다)."""
+    from war import declare
+    from state import Army
+    s = line([1, 0, 0, 0, 2])
+    s.nations[0].treasury = 0.0                  # 모집할 돈이 없다: 옮기는 수밖에 없다
+    declare(s, 1, 0)
+    declare(s, 2, 0)
+    s.armies[0] = Army(id=0, owner=0, location=1, composition={2: 50.0}, front=1)
+    s.next_army_id = 1
+    s.armies[5] = Army(id=5, owner=2, location=4, composition={4: 5.0}, front=0)
+    acts = HeuristicAgent().act(s, 0)
+    split = [x for x in acts if x[0] == "split"]
+    assert split and split[0][1] == 0 and 0 < split[0][2] < 1
+    # 떼어 낸 군대는 다음 턴에 남는 군대로 잡혀 빈 전선(2번)으로 간다
+    from military import split as do_split
+    do_split(s, s.armies[0], split[0][2])
+    acts = HeuristicAgent().act(s, 0)
+    assert any(x[0] == "assign" and x[2] == 2 for x in acts)
+
+
+def test_declare_at_war_counts_committed_forces_and_strain(line):
+    """전쟁 중 선포 검토: 지금 전선을 지키는 데 필요한 병력은 새 전쟁 전력에서 빼고(승리 확률이 낮아짐),
+    새 전쟁에 필요한 병력이 남는 병력보다 많으면 지금 전선이 약해질 위험(strain)을 뺀다."""
+    from war import declare
+    from ai.heuristic import context
+    def probe(at_war):
+        s = line([1, 0, 0, 2])
+        for t in s.tiles:
+            t.manpower = t.manpower_max = 10
+        s.tiles[0].manpower = s.tiles[0].manpower_max = 30           # 1번 나라는 강하다
+        s.nations[0].treasury = 10_000.0
+        if at_war:
+            declare(s, 1, 0)
+            s.turn += 1
+        a = HeuristicAgent(debug=True)
+        a._tv = {}
+        a._declare(s, context(s), 0)
+        return next(x for x in a.log if x["target"] == 2)
+    peace, war = probe(False), probe(True)
+    assert war["p"] < peace["p"]
+    assert peace["strain"] == 0.0 and war["strain"] > 0.0
+
+
+def test_attacker_remembers_why_it_declared(line):
+    """선포 이유 기억: 계획한 기간 안이고 승리 확률이 선포 때의 절반 이상이면, 작은 전투에 져서 점수가 음수여도
+    백지 강화를 내지도 받지도 않는다. 기간이 지나면 예전처럼 판단한다."""
+    from war import declare
+    from ai.heuristic import context
+    s = line([0, 0, 1, 1])
+    s.nations[0].treasury = s.nations[1].treasury = 1000.0
+    war = declare(s, 0, 1)
+    war.casualties = {0: 10.0, 1: 5.0}                       # 첫 전투에서 조금 졌다: 점수 −10
+    a = HeuristicAgent()
+    a._goals[1] = {"start": war.start_turn, "p": 0.5, "turns": 8}
+    ctx = context(s)
+    assert a._continue_value(s, ctx, 0, war) < 0
+    assert a._peace_offer(s, ctx, 0, war) is None                         # 이유가 살아 있다: 버틴다
+    assert not a.respond(s, 0, ("peace", war.id, None, [], 0.0))
+    s.turn += 8                                                           # 계획한 기간이 지났다
+    ctx = context(s)
+    assert a._peace_offer(s, ctx, 0, war) == ("peace", war.id, None, [], 0.0)
+    assert a.respond(s, 0, ("peace", war.id, None, [], 0.0))
+
+
+def test_busy_great_power_looks_weaker_and_tempting(line):
+    """대국이 다른 나라와 싸우는 중이면: 그 상대가 대국에게 쓸 수 있는 병력만큼 대국의 전력이 묶인 것으로 본다
+    (적의 적이 내 편 역할)."""
+    from war import declare
+    from ai.heuristic import context
+    from state import Army
+    def setup(busy):
+        s = line([0, 1, 1, 1, 2])                               # 1번이 대국, 0번과 2번이 양옆
+        for t in s.tiles:
+            t.manpower = t.manpower_max = 10
+        s.tiles[4].manpower = s.tiles[4].manpower_max = 25      # 2번도 만만치 않다
+        s.nations[0].treasury = 10_000.0
+        if busy:
+            declare(s, 2, 1)
+            s.armies[0] = Army(id=0, owner=2, location=4, composition={4: 20.0}, front=1)
+            s.next_army_id = 1
+            s.turn += 1
+        return s
+    a = HeuristicAgent(debug=True)
+    calm, busy = setup(False), setup(True)
+    assert a.seen_strength(busy, context(busy), 0, 1) < a.seen_strength(calm, context(calm), 0, 1)
+
+
+def test_declare_counts_war_weariness(line):
+    """선포 비용에 전쟁 피로도로 잃을 안정도의 값이 들어간다: 안정도 × gain × 기간² ÷ 2 × 땅 수 × 안정화 비용."""
+    from ai.heuristic import context
+    s = line([0, 0, 1])
+    a = HeuristicAgent()
+    c = s.cfg["stability"]
+    expect = c["exhaustion_stability"] * c["exhaustion_gain"] * 10 * 10 / 2 * 2 * s.cfg["economy"]["stabilize_cost"]
+    assert a._war_weariness(s, context(s), 0, 10) == pytest.approx(expect)
+    s.nations[0].exhaustion = c["exhaustion_max"]                          # 이미 상한이면 더 잃을 것이 없다
+    assert a._war_weariness(s, context(s), 0, 10) == 0.0

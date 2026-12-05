@@ -27,6 +27,9 @@ from state import ATTACK, DEFEND, RIVER, GameState, Tile
 # 성향을 돈 단위로 바꿀 때의 기준 지평 (horizon 가중치의 기본값과 같다). money_scale 참고.
 REF_HORIZON = 60.0
 AFFORD_TURNS = 20      # 모집 재정 한도: 이 턴 수 안에 국고가 0 아래로 내려가지 않을 병력까지만 (5년)
+DECLARE_AT_WAR = True  # 전쟁 중에도 다른 나라에 선포를 검토한다 (지금 전선에 묶인 병력과 그 전선이 약해질 위험을 따져서)
+GOAL_KEEP = 0.5        # 선포 이유 기억: 승리 확률이 선포 때의 이 비율 밑으로 떨어지기 전에는 계획한 기간 동안 백지 강화로 물러나지 않는다
+KEEP = 1.25           # 전선마다 필요 병력의 이 배까지만 붙잡아 둔다. 넘는 군대는 부족한 다른 전선으로 보낸다
 DEFAULT_WEIGHTS = Path(__file__).resolve().parents[2] / "config" / "ai_default.toml"
 
 
@@ -125,6 +128,7 @@ class HeuristicAgent(Agent):
         self.log: list[dict] = []
         self._tv: dict | None = None        # act() 한 번 동안만 쓰는 타일 가치 저장소 (그동안 상태가 바뀌지 않음)
         self._recruit_for: dict[int, int] = {}   # 모집 시작 타일 → 그 모집이 맡을 상대 (전선별 모집)
+        self._goals: dict[int, dict] = {}        # 내가 선포한 상대 → 선포 이유 {start: 턴, p: 승리 확률, turns: 계획한 기간}
 
     # ------------------------------------------------------------ 평가 도구
 
@@ -135,13 +139,20 @@ class HeuristicAgent(Agent):
     def strength(self, s, ctx, nid) -> float:
         return (ctx.manpower[nid] + ctx.army[nid]) * self._mod(s, nid)
 
-    def seen_strength(self, s, ctx, i, j) -> float:
-        """i가 보는 j의 전력. j가 다른 전선에 묶어 둔 병력은 뺀다 (기회주의가 저절로 반영됨)."""
+    def tied_up(self, s, ctx, i, j) -> float:
+        """j가 i 말고 다른 상대와의 전쟁에 묶어 둬야 하는 병력: 그 전선에 실제로 있는 군대와,
+        그 상대들이 j에게 쓸 수 있는 병력 중 큰 쪽 (전장의 군대는 보인다). 동맹 없이도 '적의 적'이 내 편 역할을 한다."""
         busy = sum(v for (o, f), v in ctx.front_army.items() if o == j and f != i)
-        army = max(0.0, ctx.army[j] - busy)
+        hold = sum(self._enemy_force(s, ctx, j, w.other(j)) for w in mil.wars_of(s, j) if w.other(j) != i)
+        return max(busy, hold)
+
+    def seen_strength(self, s, ctx, i, j) -> float:
+        """i가 보는 j의 전력 중 i를 상대로 쓸 수 있는 몫. 다른 전쟁에 묶인 병력(tied_up)은 뺀다.
+        (예전: 다른 전선에 나가 있는 군대만 빼고 남은 인력은 모두 셌다. 그래서 큰 전쟁 중인 대국도 늘 무적으로 보였다)"""
         mp = ctx.seen(s, i, j, "manpower", ctx.manpower[j])
-        army = ctx.seen(s, i, j, "army", army)
-        return (mp + army) * ctx.seen(s, i, j, "war", self._mod(s, j))
+        army = ctx.seen(s, i, j, "army", ctx.army[j])
+        free = max(0.0, mp + army - self.tied_up(s, ctx, i, j))
+        return free * ctx.seen(s, i, j, "war", self._mod(s, j))
 
     def threat(self, s, ctx, i, j) -> float:
         k = (i, j)
@@ -212,7 +223,7 @@ class HeuristicAgent(Agent):
         acts: list[Action] = []
         wars = mil.wars_of(s, nid)
         declared = None
-        if not wars:
+        if not wars or DECLARE_AT_WAR:
             declared = self._declare(s, ctx, nid)
             if declared is not None:
                 acts.append(("declare", declared))
@@ -273,24 +284,63 @@ class HeuristicAgent(Agent):
 
     # 선전포고 -----------------------------------------------------
 
+    def _win_prob(self, mine_strength: float, enemy_strength: float) -> float:
+        ratio = mine_strength / max(1.0, enemy_strength)
+        try:
+            rk = ratio ** self.w["win_slope"]
+            return rk / (rk + 1)
+        except OverflowError:                   # win_slope가 극단적으로 크면 r^k가 넘친다: 계단 함수로 수렴
+            return 1.0
+
+    def _available(self, s, ctx, nid, exclude: int | None = None) -> float:
+        """지금 다른 전선(exclude 제외)을 지키는 데 필요한 병력을 뺀, 쓸 수 있는 병력."""
+        held = sum(self._enemy_force(s, ctx, nid, x.other(nid)) * self.w["mobilize"]
+                   for x in mil.wars_of(s, nid) if x.other(nid) != exclude)
+        return max(0.0, ctx.manpower[nid] + ctx.army[nid] - held)
+
+    def _goal_holds(self, s, ctx, nid, war) -> bool:
+        """내가 시작한 전쟁의 이유가 아직 살아 있나: 계획한 기간 안이고, 승리 확률이 선포 때의 GOAL_KEEP배 이상.
+        (예전: 선포 직후 작은 전투 하나로 점수가 −1이 되면 곧바로 백지 강화를 내서, 휴전이 끝날 때마다
+         선포 → 2턴 만에 백지 강화를 되풀이했다)"""
+        e = war.other(nid)
+        g = self._goals.get(e)
+        if war.attacker != nid or not g or g["start"] != war.start_turn:
+            return False
+        if s.turn - war.start_turn >= g["turns"]:
+            return False
+        p = self._win_prob(self._available(s, ctx, nid, exclude=e) * self._mod(s, nid), self.seen_strength(s, ctx, nid, e))
+        return p >= g["p"] * GOAL_KEEP
+
+    def _war_weariness(self, s, ctx, nid, turns: int) -> float:
+        """전쟁 하나를 turns턴 더 벌이면 늘어나는 피로도로 잃을 안정도의 값 (돈).
+        전쟁 하나는 피로도를 매 턴 gain씩 더 쌓으므로, t턴째 안정도 하락이 stability × gain × t만큼 커진다:
+        합계 = stability × gain × turns² / 2 (땅 하나당), 안정화 비용으로 환산. 상한에 닿은 만큼은 빼지 않는다."""
+        c = s.cfg["stability"]
+        room = max(0.0, c["exhaustion_max"] - s.nations[nid].exhaustion)
+        t = min(turns, room / max(1e-9, c["exhaustion_gain"]))           # 상한에 닿기까지
+        lo = max(s.cfg["tile"]["stability_min"], c["exhaustion_stability_floor"])
+        tiles = sum(1 for x in ctx.tiles[nid] if x.occupied_by is None and x.stability > lo)
+        return c["exhaustion_stability"] * c["exhaustion_gain"] * t * t / 2 * tiles * s.cfg["economy"]["stabilize_cost"]
+
     def _declare(self, s, ctx, nid) -> int | None:
         n, w = s.nations[nid], self.w
         if n.treasury < self.reserve(s, ctx, nid):
             return None
-        my_border = {}
-        options = []
+        options, plans = [], {}
+        # 이미 전쟁 중이면: 지금 전선을 지키는 데 필요한 병력(hold)은 새 전쟁에 쓸 수 없다
+        cur = [x.other(nid) for x in mil.wars_of(s, nid)]
+        hold = {e: self._enemy_force(s, ctx, nid, e) * w["mobilize"] for e in cur}
+        held = sum(hold.values())
+        avail = max(0.0, ctx.manpower[nid] + ctx.army[nid] - held)
         for j in sorted(ctx.nbrs[nid]):
             if s.nations[j].origin == "rebel" or not war_mod.can_declare(s, nid, j):
                 continue
-            ratio = self.strength(s, ctx, nid) / max(1.0, self.seen_strength(s, ctx, nid, j))
-            try:
-                rk = ratio ** w["win_slope"]
-                p = rk / (rk + 1)
-            except OverflowError:                   # win_slope가 극단적으로 크면 r^k가 넘친다: 계단 함수로 수렴
-                p = 1.0
-            enemy_army = (ctx.seen(s, nid, j, "manpower", ctx.manpower[j]) * 0.5
-                          + ctx.seen(s, nid, j, "army", ctx.army[j]))
-            troops = min(ctx.manpower[nid], w["mobilize"] * enemy_army)
+            mine_strength = self.strength(s, ctx, nid) if not cur else avail * self._mod(s, nid)
+            p = self._win_prob(mine_strength, self.seen_strength(s, ctx, nid, j))
+            enemy_army = max(0.0, ctx.seen(s, nid, j, "manpower", ctx.manpower[j]) * 0.5
+                             + ctx.seen(s, nid, j, "army", ctx.army[j]) - self.tied_up(s, ctx, nid, j))   # 다른 전쟁에 묶인 몫은 상대할 필요 없음
+            want = w["mobilize"] * enemy_army
+            troops = min(ctx.manpower[nid], want) if not cur else min(avail, want)
             cost_turn = self.war_cost(s, ctx, nid, troops)
             afford = max(1.0, min(30.0, n.treasury / max(1e-6, cost_turn)))
             targets = sorted((t for t in ctx.tiles[j] if any(x.owner == nid for x in ctx.adj[t.id])
@@ -302,15 +352,27 @@ class HeuristicAgent(Agent):
             mine = sorted((self.tile_value(s, ctx, nid, t) for t in ctx.tiles[nid]
                            if any(x.owner == j for x in ctx.adj[t.id])), reverse=True)
             loss = (1 - p) * sum(mine[:max(1, n_take)])
-            cost = cost_turn * (n_take + 2)
+            cost = cost_turn * (n_take + 2) + self._war_weariness(s, ctx, nid, n_take + 2)
             avg_mine = sum(mine) / len(mine) if mine else 0.0
             risk = w["war_risk"] * sum(self.threat(s, ctx, nid, k) for k in ctx.nbrs[nid] if k != j) * avg_mine
             bias = w["aggression"] * self.money_scale(ctx, nid)   # 호전성 (돈 단위)
-            score = p * gain - loss - cost - risk + bias
+            # 지금 전쟁이 약해질 위험: 새 전쟁에 필요한 병력이 남는 병력보다 많으면 그 부족분만큼 지금 전선이 비고,
+            # 비는 비율만큼 지금 상대와 맞닿은 내 땅을 잃을 수 있다
+            strain = 0.0
+            if cur and want > avail:
+                uncovered = min(1.0, (want - avail) / max(1e-9, held))
+                for e in cur:
+                    exposed = sorted((self.tile_value(s, ctx, nid, t) for t in ctx.tiles[nid]
+                                      if t.occupied_by is None and any(mil.controller(x) == e for x in ctx.adj[t.id])),
+                                     reverse=True)
+                    strain += uncovered * sum(exposed[:max(1, n_take)])
+            score = p * gain - loss - cost - risk - strain + bias
             options.append((score, j))
+            plans[j] = {"start": s.turn, "p": p, "turns": n_take + 2}
             if self.debug:
                 self.log.append({"turn": s.turn, "nid": nid, "kind": "declare", "target": j, "p": p,
-                                 "gain": gain, "loss": loss, "cost": cost, "risk": risk, "score": score})
+                                 "gain": gain, "loss": loss, "cost": cost, "risk": risk, "strain": strain,
+                                 "score": score})
         if not options:
             return None
         scale = self.money_scale(ctx, nid) * max(1e-3, w["temperature"])
@@ -320,6 +382,8 @@ class HeuristicAgent(Agent):
         for x, j in weights:
             r -= x
             if r <= 0:
+                if j is not None:
+                    self._goals[j] = plans[j]          # 선포 이유를 기억해 둔다
                 return j
         return None
 
@@ -340,21 +404,44 @@ class HeuristicAgent(Agent):
             if war.is_rebellion:
                 left = s.cfg["stability"]["rebel_hold_turns"] - (s.turn - war.start_turn)
                 need[war.attacker] *= 1 + 1 / max(1, left)
-        target = min(sum(need.values()), ctx.manpower[nid] + ctx.army[nid])
 
+        # 전선마다 필요의 KEEP배까지만 그 전선에 둔다 (작은 군대부터 채운다: 떼어 낸 몫이 남는 군대로 잡히게).
+        # 그보다 남는 군대는 다른 전선으로 보낼 수 있다.
+        # (예전: 한 번 전선을 맡은 군대는 영원히 그 전선에 묶였고, 모집 한도는 '필요 합계 − 전체 군대'라서
+        #  남는 병력이 엉뚱한 전선에 있으면 새 전선은 빈 채로 모집도 막혔다)
         committed = {e: 0.0 for e in enemies}
+        on_front: dict[int, list] = {}
         for a in mine:
             if a.front in committed:
-                committed[a.front] += a.size
-        free = sum(a.size for a in mine if a.front not in committed)
+                on_front.setdefault(a.front, []).append(a)
+        excess: set[int] = set()                    # 다른 전선으로 보낼 수 있는 군대 id
+        for e, group in on_front.items():
+            for a in sorted(group, key=lambda a: (a.size, a.id)):
+                if committed[e] < need[e] * KEEP - 1e-6 or a.recruiting:
+                    committed[e] += a.size
+                else:
+                    excess.add(a.id)
+        free = sum(a.size for a in mine if a.front not in committed or a.id in excess)
         short = {e: need[e] - committed[e] for e in enemies}
+
+        # 남는 병력이 큰 군대 하나에 들어 있으면 떼어 낸다 (다음 턴에 떼어 낸 쪽이 남는 군대로 잡혀 부족한 전선으로 간다)
+        for e, group in on_front.items():
+            kept = [a for a in group if a.id not in excess and not a.recruiting and a.transit == 0 and a.size > 1e-9]
+            surplus = committed[e] - need[e] * KEEP
+            if not kept or surplus < 1.0:
+                continue
+            big = max(kept, key=lambda a: (a.size, -a.id))
+            if any(short[o] > 0 and mil.route_to_front(s, big, o) is not None for o in enemies if o != e):
+                frac = min(0.95, surplus / big.size)
+                if frac >= 0.05:
+                    acts.append(("split", big.id, frac))
 
         # 재정 한도: 지금 군대에 더해도 AFFORD_TURNS 턴 안에 국고가 0 아래로 내려가지 않는 병력까지만 모은다.
         # (병력 1 = 유지비 + 모집으로 잃는 수입. 비축 가중치와 따로: 비축은 선포·내정의 문턱이다)
         n = s.nations[nid]
         flow = ctx.income[nid] - ctx.army[nid] * cfg_m["upkeep_per_troop"]
         room = (n.treasury / AFFORD_TURNS + flow) / max(1e-9, cfg_m["upkeep_per_troop"] + ctx.mp_income[nid])
-        room = min(room, target - ctx.army[nid])
+        room = min(room, sum(max(0.0, x) for x in short.values()) - free, ctx.manpower[nid])   # 전선별 부족분 기준
 
         # 모집: 전선마다, 배치 안 된 병력으로도 메울 수 없는 부족분이 있으면 그 전선 가까이에서 따로 모집
         recruiting = [a for a in mine if a.recruiting]
@@ -380,28 +467,32 @@ class HeuristicAgent(Agent):
             if broke or left <= 0:
                 acts.append(("stop_recruit", a.id))
         # 배치 안 된 군대는 갈 수 있는 전선 중 부족분이 가장 큰 곳으로. 그 전선을 위해 모집한 군대는 그곳으로
-        # (분할하지 않음: 새로 모집한 군대가 다른 전선을 맡는다. 남의 땅은 지나갈 수 없다)
+        # 남는 군대(excess)는 부족한 전선이 있을 때만 옮긴다. 남의 땅은 지나갈 수 없다
+        moved: set[int] = set()
         for a in mine:
-            if a.front in committed:
+            if a.front in committed and a.id not in excess:
                 continue
-            reachable = [e for e in enemies if mil.route_to_front(s, a, e) is not None]
+            reachable = [e for e in enemies if e != a.front and mil.route_to_front(s, a, e) is not None]
+            if a.id in excess:
+                reachable = [e for e in reachable if need[e] - committed[e] > 0]
             if not reachable:
                 continue
             meant = self._recruit_for.get(a.recruit_center)
             e1 = meant if meant in reachable else max(reachable, key=lambda e: need[e] - committed[e])
             acts.append(("assign", a.id, e1, ATTACK))
             committed[e1] += a.size
-        # 같은 전선에 도착해 있는 군대는 하나로 합친다
+            moved.add(a.id)
+        # 같은 전선에 도착해 있는 군대는 하나로 합친다 (남는 군대는 합치지 않는다: 다른 전선으로 보낼 몫)
         by_front: dict[int, list] = {}
         for a in mine:
-            if a.front in committed and a.transit == 0 and not a.recruiting:
+            if a.front in committed and a.transit == 0 and not a.recruiting and a.id not in excess:
                 by_front.setdefault(a.front, []).append(a)
         for group in by_front.values():
             group.sort(key=lambda a: -a.size)
             acts += [("merge", group[0].id, other.id) for other in group[1:]]
 
         for a in mine:                          # 태세: 지금 상대 태세로도 점령할 수 있으면 공세
-            if a.front not in committed or a.transit > 0:
+            if a.front not in committed or a.transit > 0 or a.id in moved:
                 continue
             enemy_armies = mil.front_forces(s, a.front, nid)      # 전장의 상대 군대와 태세는 보인다
             defending = any(x.stance == DEFEND for x in enemy_armies)
@@ -492,7 +583,24 @@ class HeuristicAgent(Agent):
         if s.nations[nid].treasury < self.war_cost(s, ctx, nid, ctx.army[nid]) * 2:   # 파산은 나라 전체 기준
             per = sum(s.cfg["economy"]["income_b"] * t.dev * t.manpower_max / 100 for t in ctx.tiles[nid])
             bankrupt = s.cfg["economy"]["bankrupt_stability_drop"] * per * self.w["horizon"] * self.w["rebel"]
-        return net - cost - bankrupt
+        return net - cost - bankrupt - self.exhaustion_cost(s, ctx, nid)
+
+    def exhaustion_cost(self, s, ctx, nid) -> float:
+        """전쟁을 한 턴 더 끌 때 전쟁 피로도로 잃는 안정도의 값 (돈). 전쟁이 여럿이면 나눠서.
+
+        안정도 1은 안정화 비용으로 되살 수 있으므로 그 값으로 센다. 굳은 전쟁(점령할 땅도, 전선 병력도 없음)도
+        이 비용 때문에 계속 싸울 가치가 0이 아니라 음수가 된다 (예전에는 0이라 지는 쪽이 모든 강화를 거부했다).
+        """
+        c = s.cfg["stability"]
+        wars = sum(1 for w in mil.wars_of(s, nid) if not w.is_rebellion)
+        if not wars:
+            return 0.0
+        lo = max(s.cfg["tile"]["stability_min"], c["exhaustion_stability_floor"])
+        tiles = sum(1 for t in ctx.tiles[nid] if t.occupied_by is None and t.stability > lo)
+        e = min(c["exhaustion_max"], s.nations[nid].exhaustion + c["exhaustion_gain"] * wars)
+        stab = c["exhaustion_stability"] * e * tiles * s.cfg["economy"]["stabilize_cost"]
+        money = c["exhaustion_income"] * e * max(0.0, ctx.income[nid])       # 수입 감소는 안정도가 바닥이어도 계속된다
+        return (stab + money) / wars
 
     def _peace_offer(self, s, ctx, nid, war) -> Action | None:
         if dip.on_cooldown(s, "peace", nid, war.other(nid)):
@@ -502,7 +610,12 @@ class HeuristicAgent(Agent):
         cont = self._continue_value(s, ctx, nid, war)
         if score >= 5 and (cont <= 0 or score >= 80 or broke):
             return self._demand(s, ctx, nid, war, score)
-        if (score < 0 and cont < 0) or (broke and score < 5):
+        e = war.other(nid)
+        stuck = not mil.target_tiles(s, nid, e) and not mil.target_tiles(s, e, nid)   # 서로 점령할 땅이 없음
+        # 점수가 딱 0이고 서로 닿지도 않는 전쟁도 백지 강화를 낸다 (예전: 아무도 제안하지 않아 수십 년 이어짐).
+        # 닿아 있는 점수 0 전쟁(막 시작한 전쟁)은 제외: 넣으면 선포 다음 턴 백지 강화가 쏟아진다
+        losing = score < 0 and cont < 0 and not self._goal_holds(s, ctx, nid, war)   # 선포 이유가 살아 있으면 버틴다
+        if losing or (score == 0 and cont < 0 and stuck) or (broke and score < 5):
             return ("peace", war.id, None, [], 0.0)
         return None
 
@@ -587,7 +700,11 @@ class HeuristicAgent(Agent):
         cont = self._continue_value(s, ctx, nid, war)
         if winner is None:
             score = war_mod.score_for(s, war, nid)
-            if score <= 0 or s.nations[nid].treasury < 0:
+            if s.nations[nid].treasury < 0:
+                return True
+            if self._goal_holds(s, ctx, nid, war):            # 내가 시작한 전쟁의 이유가 살아 있으면 백지 강화를 거절
+                return False
+            if score < 0:                                     # 점수 0(아직 아무 일도 없음)이면 계속 싸울 가치로 판단
                 return True
             if cont >= 0:
                 return False

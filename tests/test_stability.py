@@ -193,3 +193,46 @@ def test_rebels_reinforce_from_recovered_manpower(line):
     reinforce_rebels(s)
     assert army.composition[2] == pytest.approx(7.25)
     assert s.tiles[2].manpower == 0.0 and s.tiles[2].drafted == pytest.approx(7.25)
+
+
+def test_war_exhaustion_grows_in_war_and_heals_in_peace(line):
+    """전쟁 중: 피로도 += 기본 + 점령당한 비율 × 계수, 내 땅 안정도 −= 계수 × 피로도. 평화: 피로도가 줄어든다."""
+    from stability import tick_exhaustion
+    from war import declare, make_peace
+    s = line([0, 0, 1, 1])
+    war = declare(s, 0, 1)
+    s.tiles[2].occupied_by = 0                       # 1번 나라 땅의 절반이 점령됨
+    tick_exhaustion(s)
+    assert s.nations[0].exhaustion == pytest.approx(0.01)
+    assert s.nations[1].exhaustion == pytest.approx(0.01 + 0.02 * 0.5)
+    assert s.tiles[0].stability == pytest.approx(7.0 - 0.05 * 0.01)
+    assert s.tiles[3].stability == pytest.approx(7.0 - 0.05 * 0.02)
+    assert s.tiles[2].stability == pytest.approx(7.0)                 # 점령된 땅은 그대로
+    s.nations[1].exhaustion = 0.03
+    make_peace(s, war)
+    tick_exhaustion(s)
+    assert s.nations[1].exhaustion == pytest.approx(0.01)
+    assert s.tiles[3].stability == pytest.approx(7.0 - 0.05 * 0.02)  # 평화 때는 안정도를 깎지 않는다
+
+
+def test_war_exhaustion_is_capped_and_floored(line):
+    from stability import tick_exhaustion
+    from war import declare
+    s = line([0, 1])
+    declare(s, 0, 1)
+    s.nations[0].exhaustion = 0.995
+    s.tiles[0].stability = 1.02
+    tick_exhaustion(s)
+    assert s.nations[0].exhaustion == pytest.approx(1.0)                 # 상한
+    assert s.tiles[0].stability == pytest.approx(1.0)                    # 바닥(1) 밑으로는 안 내림
+
+
+def test_war_exhaustion_grows_faster_with_more_wars(line):
+    from stability import tick_exhaustion
+    from war import declare
+    s = line([1, 0, 2])
+    declare(s, 1, 0)
+    declare(s, 2, 0)
+    tick_exhaustion(s)
+    assert s.nations[0].exhaustion == pytest.approx(0.02)                # 전쟁 둘: 두 배
+    assert s.nations[1].exhaustion == pytest.approx(0.01)
