@@ -60,6 +60,10 @@ def test_one_generation_end_to_end(tmp_path, monkeypatch):
     evolve.main(["--run-id", "t", "--gens", "2", "--resume", "--workers", "0", "--db", str(dbp)])
     gens = {r[0] for r in sqlite3.connect(dbp).execute("SELECT generation FROM evo_individuals")}
     assert gens == {0, 1}
+    assert json.loads((tmp_path / "t" / "state.json").read_text(encoding="utf-8"))["args"]["games"] == 2
+    # 세대당 지도 수만은 이어 돌릴 때 바꿀 수 있다
+    evolve.main(["--run-id", "t", "--gens", "3", "--resume", "--games", "1", "--workers", "0", "--db", str(dbp)])
+    assert json.loads((tmp_path / "t" / "state.json").read_text(encoding="utf-8"))["args"]["games"] == 1
 
 
 def test_neuro_resume_from_network_and_check_against(tmp_path, monkeypatch):
@@ -80,7 +84,11 @@ def test_neuro_resume_from_network_and_check_against(tmp_path, monkeypatch):
                  "--check-every", "1", "--popsize", str(SLOTS), "--workers", "0", "--db", str(tmp_path / "e.db")])
     state = json.loads((tmp_path / "n" / "state.json").read_text(encoding="utf-8"))
     assert state["optimizer"]["n"] == len(genome)
-    assert state["args"]["check_against"] == str(start)
+    assert state["args"]["check_against"] == [str(start)]
+    # 상대 둘: 상대별 짝 비교 점수의 평균 (둘 다 자기 자신이면 0)
+    c2 = evolve.check(r, neuro.load_spec(start), [100001], 20, SLOTS, {},
+                      against=[neuro.load_spec(start), neuro.load_spec(start)])
+    assert c2["gain"] == 0.0 and c2["parts"] == [0.0, 0.0]
     # 선형 정책에서 은닉층을 덧붙여 출발
     evolve.main(["--run-id", "h", "--model", "neuro", "--hidden", "2", "--start", str(start),
                  "--gens", "1", "--games", "1", "--turns", "20", "--train-seeds", "1", "--test-seeds", "1",

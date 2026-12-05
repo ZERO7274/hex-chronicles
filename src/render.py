@@ -135,6 +135,7 @@ def main() -> None:
     p.add_argument("--turn", type=int, default=None, help="PNG 한 장 (기본: 마지막 턴)")
     p.add_argument("--gif", action="store_true", help="게임 전체 진행 GIF")
     p.add_argument("--step", type=int, default=20, help="GIF 장면 간격 (턴)")
+    p.add_argument("--frame-ms", type=int, default=180, help="GIF 장면 하나를 보여 주는 시간 (밀리초)")
     p.add_argument("--sheet", type=int, nargs="+", default=None, help="여러 시점을 한 장에 (턴 목록)")
     p.add_argument("--name", default=None, help="파일 이름 앞부분 (기본: map_game<번호>)")
     args = p.parse_args()
@@ -177,7 +178,7 @@ def main() -> None:
             plt.close(fig)
             buf.seek(0)
             frames.append(Image.open(buf).convert("P", palette=Image.ADAPTIVE, colors=128))
-        durations = [180] * (len(frames) - 1) + [2500]           # 마지막 장면은 오래 보여 준다
+        durations = [args.frame_ms] * (len(frames) - 1) + [2500]  # 마지막 장면은 오래 보여 준다
         path = OUT / f"{stem}.gif"
         frames[0].save(path, save_all=True, append_images=frames[1:], duration=durations, loop=0, optimize=True)
     else:

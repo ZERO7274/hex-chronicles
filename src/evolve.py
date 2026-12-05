@@ -216,17 +216,34 @@ def check(runner: Runner, w, seeds: list[int], turns: int, slots: int,
 
     against=None : 상대는 기준 휴리스틱. 점수 = 같은 지도·같은 자리의 기준 결과(base) 대비
     against=명세 : 상대는 그 AI. 점수 = 같은 자리에서 내가 낸 비중 − 상대가 낸 비중 (두 판 짝 비교)
+    against=[명세, ...] : 상대마다 짝 비교를 하고 점수는 상대별 점수의 평균 (판은 한꺼번에 돌린다)
     """
+    opps = against if isinstance(against, list) else [against]
     tasks, owner = [], []
-    for seed in seeds:
-        for parity in (0, 1):
-            mine = [slot % 2 == parity for slot in range(slots)]
-            tasks.append((seed, [w if m else against for m in mine], turns))
-            owner.append((seed, mine))
+    for k, op in enumerate(opps):
+        for seed in seeds:
+            for parity in (0, 1):
+                mine = [slot % 2 == parity for slot in range(slots)]
+                tasks.append((seed, [w if m else op for m in mine], turns))
+                owner.append((k, seed, mine))
     results = runner.map(tasks)
+    parts = []
+    for k, op in enumerate(opps):
+        rows = [(o[1:], r) for o, r in zip(owner, results) if o[0] == k]
+        parts.append(_score(rows, slots, base, op))
+    if len(parts) == 1:
+        return parts[0]
+    n = len(parts)
+    out = {key: float(np.mean([c[key] for c in parts])) for key in ("gain", "win_rate", "alive_evolved", "alive_baseline")}
+    out["gain_se"] = float(np.sqrt(sum(c["gain_se"] ** 2 for c in parts)) / n)     # 상대별 점수는 서로 독립
+    out["parts"] = [c["gain"] for c in parts]
+    return out
+
+
+def _score(rows, slots: int, base, against) -> dict:
     gains, wins, alive_mine, alive_opp = [], 0, 0, 0
     if against is None:
-        for (seed, mine), r in zip(owner, results):
+        for (seed, mine), r in rows:
             for slot in range(slots):
                 if mine[slot]:
                     g = r["mean"][slot] - base[seed][slot]
@@ -236,8 +253,8 @@ def check(runner: Runner, w, seeds: list[int], turns: int, slots: int,
                 else:
                     alive_opp += r["alive"][slot]
     else:
-        for k in range(0, len(results), 2):                       # 같은 지도의 두 판: 자리마다 나와 상대가 한 번씩
-            pair = list(zip(owner[k:k + 2], results[k:k + 2]))
+        for k in range(0, len(rows), 2):                          # 같은 지도의 두 판: 자리마다 나와 상대가 한 번씩
+            pair = rows[k:k + 2]
             for slot in range(slots):
                 me = next(r for (_, mine), r in pair if mine[slot])
                 op = next(r for (_, mine), r in pair if not mine[slot])
@@ -247,7 +264,7 @@ def check(runner: Runner, w, seeds: list[int], turns: int, slots: int,
                 alive_mine += me["alive"][slot]
                 alive_opp += op["alive"][slot]
     n = len(gains)
-    n_opp = n if against is not None else len(tasks) * slots - n
+    n_opp = n if against is not None else len(rows) * slots - n
     return {"gain": float(np.mean(gains)), "gain_se": float(np.std(gains) / np.sqrt(n)),
             "win_rate": wins / n, "alive_evolved": alive_mine / n, "alive_baseline": alive_opp / n_opp}
 
@@ -323,13 +340,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--start", default=None,
                    help="출발점 (기본: 고정은 기본 가중치, 신경 진화는 config/ai_evolved.toml). 신경 진화는 .json 신경망에서 이어 학습 가능")
     p.add_argument("--gens", type=int, default=40, help="이 세대 수까지 돌린다 (이어 돌릴 때도 총 세대 수)")
-    p.add_argument("--games", type=int, default=10, help="세대마다 쓰는 학습 지도 수 = 개체마다 평가 판 수")
+    p.add_argument("--games", type=int, default=None, help="세대마다 쓰는 학습 지도 수 = 개체마다 평가 판 수 (기본 10, 이어 돌릴 때 바꿀 수 있음)")
     p.add_argument("--turns", type=int, default=1200)
     p.add_argument("--train-seeds", type=int, default=30, help="학습 지도 묶음 크기")
     p.add_argument("--test-seeds", type=int, default=5, help="확인용 지도 수 (학습에 쓰지 않음)")
     p.add_argument("--check-every", type=int, default=5)
-    p.add_argument("--check-against", default=None,
-                   help="확인 상대 AI 파일 (.toml/.json). 기본: 기준 휴리스틱 대비. 주면 그 AI와 같은 자리 짝 비교")
+    p.add_argument("--check-against", nargs="+", default=None,
+                   help="확인 상대 AI 파일 (.toml/.json), 여러 개면 상대별 짝 비교 점수의 평균. 기본: 기준 휴리스틱 대비")
     p.add_argument("--sigma", type=float, default=0.5, help="처음 보폭 (로그 척도: 0.5 ≈ ×1.65)")
     p.add_argument("--seed", type=int, default=1, help="학습 자체의 난수 시드")
     p.add_argument("--workers", type=int, default=os.cpu_count() or 1)
@@ -349,10 +366,16 @@ def main(argv: list[str] | None = None) -> None:
         state = json.loads(state_path.read_text(encoding="utf-8"))
         opt = optim.from_dict(state["optimizer"])
         saved = state["args"]
+        games = args.games                                            # 세대당 지도 수만은 이어 돌릴 때 바꿀 수 있다 (정체 시 잡음 줄이기)
         for k in ("algo", "games", "turns", "train_seeds", "test_seeds", "seed",       # 학습 조건은 처음 그대로
                   "model", "hidden", "l2", "encoding"):
             setattr(args, k, saved.get(k, {"model": "fixed", "hidden": 0, "l2": 0.0, "encoding": "legacy"}.get(k)))
+        if games is not None and games != args.games:
+            print(f"세대당 지도 수 변경: {args.games} → {games}")
+            args.games = games
         best_gain = state.get("best_gain")
+        if isinstance(saved.get("check_against"), str):                # 예전 기록: 상대 하나
+            saved["check_against"] = [saved["check_against"]]
         if saved.get("check_against") != args.check_against and best_gain is not None:
             if args.check_against is None:
                 args.check_against = saved.get("check_against")       # 확인 기준은 처음 그대로
@@ -364,6 +387,7 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"{out} 에 이미 학습 기록이 있습니다. 이어 돌리려면 --resume, 새로 하려면 다른 --run-id")
         out.mkdir(parents=True, exist_ok=True)
         args.encoding = "v2"
+        args.games = args.games or 10
         popsize = args.popsize or slots
         if args.model == "neuro":
             if args.start and args.start.endswith(".json"):          # 학습된 신경망에서 이어 학습
@@ -389,10 +413,10 @@ def main(argv: list[str] | None = None) -> None:
 
     train = list(range(TRAIN_SEED0, TRAIN_SEED0 + args.train_seeds))
     test = list(range(TEST_SEED0, TEST_SEED0 + args.test_seeds))
-    against = neuro.load_spec(args.check_against) if args.check_against else None
+    against = [neuro.load_spec(a) for a in args.check_against] if args.check_against else None
     if args.check_against:                    # runs/evo/neuro1/best.json → "neuro1 대비"
-        ap = Path(args.check_against)
-        vs = f"{ap.parent.name if ap.stem in ('best', 'last') else ap.stem} 대비"
+        names = [Path(a).parent.name if Path(a).stem in ("best", "last") else Path(a).stem for a in args.check_against]
+        vs = f"{'·'.join(names)} 대비"
     else:
         vs = "기준 대비"
     conn = db.connect(args.db)
@@ -465,6 +489,8 @@ def main(argv: list[str] | None = None) -> None:
             if "check" in entry:
                 c = entry["check"]
                 msg += f"  | 확인: {vs} {c['gain']:+.4f} ± {c['gain_se']:.4f}, 이긴 자리 {c['win_rate']:.0%}"
+                if "parts" in c:
+                    msg += " (상대별 " + " / ".join(f"{g:+.4f}" for g in c["parts"]) + ")"
                 msg += "  ★" if entry.get("new_best") else ""
             print(msg, flush=True)
     finally:
