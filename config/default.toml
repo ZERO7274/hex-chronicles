@@ -4,9 +4,9 @@
 [impl]
 # 어느 구현을 쓸지: "mine" = src/의 직접 작성 버전, "reference" = src/reference/의 AI 참고 구현
 # 직접 작성을 마친 모듈부터 "mine"으로 바꾼다. (환경 변수 HEX_IMPL이 있으면 그 값이 우선)
-hexmap = "reference"
-ruler = "reference"
-economy = "reference"
+hexmap = "mine"
+ruler = "mine"
+economy = "mine"
 db_sql = "reference"      # 기록 계층의 SQL (CREATE TABLE, INSERT). src/db_sql.py를 다 쓰면 "mine"
 
 [game]
