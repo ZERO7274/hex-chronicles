@@ -6,89 +6,83 @@ SPEC.md 4절, 7절(국력). 설정값은 cfg["economy"], cfg["tile"], cfg["power
 from __future__ import annotations
 
 from state import RIVER, GameState, Nation, Tile
-
+from hexmap import neighbors
 
 def tile_income(tile: Tile, nation: Nation, cfg: dict) -> float:
-    """nation이 이 타일에서 이번 턴에 얻는 수입.
-
-    수입 = (A + B × dev × (manpower / 10) × (stability / 10)) × (1 + 내정 보정) × 지형 배율
-      - A, B: cfg["economy"]["income_a"], ["income_b"]
-      - 내정 보정: nation.ruler.admin_mod (군주가 없으면 0)
-      - 지형 배율: 강가면 cfg["economy"]["river_income_mult"], 평야면 1
-    적에게 점령된 타일(tile.occupied_by가 None이 아님)은 0을 돌려준다.
-    """
-    # TODO(직접 작성)
-    raise NotImplementedError
+    A = cfg["economy"]["income_a"]
+    B = cfg["economy"]["income_b"]
+    bonus = nation.ruler.admin_mod if nation.ruler else 0
+    river = cfg["economy"]["river_income_mult"] if tile.terrain == RIVER else 1
+    income = (A + B * tile.dev * tile.manpower / 10 * tile.stability / 10) * (1 + bonus) * river
+    if tile.occupied_by is not None:
+        return 0
+    return income
 
 
 def dev_cost(tile: Tile, cfg: dict) -> float:
-    """현재 dev에서 1 올리는 비용 = D0 + D1 × dev."""
-    # TODO(직접 작성)
-    raise NotImplementedError
+    cost = cfg["economy"]["dev_cost_d0"] + cfg["economy"]["dev_cost_d1"] * tile.dev
+    return cost
 
 
 def develop(tile: Tile, nation: Nation, cfg: dict) -> bool:
-    """개발을 시도한다. 성공하면 국고에서 비용을 빼고 dev += 1, True를 돌려준다.
-
-    실패 조건 (아무것도 바꾸지 않고 False):
-      - 내 타일이 아님 (tile.owner != nation.id)
-      - 점령당한 상태
-      - 이미 dev_max
-      - 국고 < 비용
-    """
     # TODO(직접 작성)
-    raise NotImplementedError
+    cost = dev_cost(tile, cfg)
+    if tile.owner == nation.id and tile.occupied_by is None and tile.dev < cfg["tile"]["dev_max"] and nation.treasury >= cost:
+        tile.dev = tile.dev + 1
+        nation.treasury = nation.treasury - cost
+        return True
+    return False
 
 
 def stabilize(tile: Tile, nation: Nation, cfg: dict) -> bool:
-    """안정화를 시도한다. 성공하면 비용을 빼고 stability += 1 (상한 stability_max), True.
-
-    실패 조건은 develop과 같고, '이미 dev_max' 대신 '이미 stability_max'.
-    """
-    # TODO(직접 작성)
-    raise NotImplementedError
+    cost = cfg["economy"]["stabilize_cost"]
+    if tile.owner == nation.id and tile.occupied_by is None and tile.stability < cfg["tile"]["stability_max"] and nation.treasury >= cost:
+        tile.stability = min(cfg["tile"]["stability_max"], tile.stability + 1)
+        nation.treasury = nation.treasury - cost
+        return True
+    return False
 
 
 def expand(state: GameState, tile: Tile, nation: Nation) -> bool:
-    """빈 땅으로 확장을 시도한다. 성공하면 비용(cfg["economy"]["expand_cost"])을 빼고 True.
-
-    성공하면 tile.owner와 tile.core를 nation.id로 바꾸고, core_progress는 0으로 둔다.
-    실패 조건 (아무것도 바꾸지 않고 False):
-      - 빈 땅이 아님 (tile.owner가 None이 아님)
-      - 내 영토와 맞닿아 있지 않음 (이웃 중에 tile.owner == nation.id인 칸이 없음)
-      - 국고 < 비용
-    힌트: hexmap.neighbors와 state.tile_at을 쓴다.
-    """
-    # TODO(직접 작성)
-    raise NotImplementedError
+    if tile.owner is None:
+        for r, c in neighbors(tile.r, tile.c, state.rows, state.cols):
+            nb = state.tile_at(r, c)
+            if nb.owner == nation.id:
+                if nation.treasury >= state.cfg["economy"]["expand_cost"]:
+                    tile.owner = nation.id
+                    tile.core = nation.id
+                    tile.core_progress = 0
+                    nation.treasury = nation.treasury - state.cfg["economy"]["expand_cost"]
+                    return True
+    return False
 
 
 def recover_manpower(tile: Tile, cfg: dict) -> None:
-    """인력을 manpower_recovery만큼 회복한다.
-
-    상한은 manpower_max - drafted (군대에 나가 있는 인력은 해산 전까지 회복되지 않는다).
-    이미 상한 이상이면 그대로 둔다.
-    """
-    # TODO(직접 작성)
-    raise NotImplementedError
+    cap = tile.manpower_max - tile.drafted
+    if tile.manpower < cap:
+        tile.manpower = min(cap, tile.manpower + cfg["economy"]["manpower_recovery"])
 
 
 def collect_income(state: GameState, nation: Nation) -> float:
-    """nation 소유 타일 전부의 수입을 국고에 더하고, 더한 총액을 돌려준다."""
-    # TODO(직접 작성)
-    raise NotImplementedError
+    total = sum(tile_income(t, nation, state.cfg) for t in state.tiles_of(nation.id))
+    nation.treasury += total
+    return total
 
 
 def apply_bankruptcy(state: GameState, nation: Nation) -> bool:
-    """국고가 0 미만이면 소유 타일 전부의 안정도를 bankrupt_stability_drop만큼 낮춘다(하한 유지).
+    if nation.treasury >= 0:
+        return False
 
-    적용했으면 True, 국고가 0 이상이라 아무 일도 없었으면 False.
-    """
-    # TODO(직접 작성)
-    raise NotImplementedError
+    for t in state.tiles_of(nation.id):
+        t.stability = max(state.cfg["tile"]["stability_min"], t.stability - state.cfg["economy"]["bankrupt_stability_drop"])
+    return True
 
 
 def national_power(state: GameState, nation_id: int) -> float:
-    """국력 = Σ dev × (코어면 1, 아니면 cfg["power"]["noncore_weight"]).  소유 타일 기준."""
-    # TODO(직접 작성)
-    raise NotImplementedError
+    total = 0
+    for t in state.tiles_of(nation_id):
+        if t.core == nation_id:
+            total = total + t.dev
+        else:
+            total = total + t.dev * state.cfg["power"]["noncore_weight"]
+    return total
