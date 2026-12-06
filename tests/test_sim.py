@@ -49,3 +49,16 @@ def test_run_with_recorder():
     n = rec.conn.execute("SELECT COUNT(DISTINCT turn) FROM nation_turns").fetchone()[0]
     assert n == 41 and rec.conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert rec.conn.execute("SELECT turns FROM games").fetchone()[0] == s.turn
+
+
+@pytest.mark.parametrize("spec, setup", [(None, "neuro:ai_neuro5"), ("config/ai_neuro3.json", "neuro:ai_neuro3")])
+def test_cli_neuro_ai(tmp_path, spec, setup):
+    """--ai neuro: 저장소의 학습된 AI 파일로 실행되고, 어떤 파일을 썼는지 기록된다. (옛 9입력 neuro3도 읽힌다)"""
+    import sqlite3
+    from sim import main
+    db = tmp_path / "g.db"
+    argv = ["--seed", "3", "--turns", "15", "--ai", "neuro", "--db", str(db)] + (["--spec", spec] if spec else [])
+    main(argv)
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT ai_setup, turns FROM games").fetchone() == (setup, 15)
+    conn.close()

@@ -14,6 +14,8 @@
 11. 기록
 
 실행:  python src/sim.py --seed 1 --turns 1200 --db runs/game.db
+      python src/sim.py --seed 1 --ai neuro --db runs/game.db                       (학습된 AI, 기본 neuro5)
+      python src/sim.py --seed 1 --ai neuro --spec config/ai_neuro3.json            (다른 버전)
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ import impl_switch  # noqa: F401  (hexmap·ruler·economy 구현 선택. 반드�
 
 import argparse
 import time
+from pathlib import Path
 from collections.abc import Callable
 
 import diplomacy as dip
@@ -194,18 +197,32 @@ def run(seed: int, turns: int | None = None, cfg: dict | None = None,
     return s
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="Hex Chronicles 시뮬레이션 실행")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--turns", type=int, default=None)
     p.add_argument("--db", type=str, default=None, help="기록할 SQLite 파일 (예: runs/game.db)")
-    p.add_argument("--ai", choices=["heuristic", "random", "mixed"], default="heuristic",
-                   help="mixed: 짝수 번호 나라는 휴리스틱, 홀수는 무작위")
-    args = p.parse_args()
+    p.add_argument("--ai", choices=["heuristic", "neuro", "random", "mixed"], default="heuristic",
+                   help="neuro: 처음 나라는 학습된 신경망 AI, 반란으로 생긴 나라는 휴리스틱 (학습 때와 같은 설정). "
+                        "mixed: 짝수 번호 나라는 휴리스틱, 홀수는 무작위")
+    p.add_argument("--spec", type=str, default="config/ai_neuro5.json",
+                   help="--ai neuro 에서 쓸 AI 파일 (.json 신경망 또는 .toml 고정 가중치). "
+                        "config/ai_neuro5.json(기본), ai_neuro3.json, ai_neuro.json(neuro1)")
+    args = p.parse_args(argv)
 
     from ai.heuristic import HeuristicAgent
+    cfg = load_config()
+    slots = cfg["map"]["nations"]
+    spec = None
+    if args.ai == "neuro":
+        import neuro
+        spec_path = Path(args.spec)
+        if not spec_path.is_absolute() and not spec_path.exists():
+            spec_path = Path(__file__).resolve().parent.parent / spec_path   # 저장소 루트 기준으로도 찾는다
+        spec = neuro.load_spec(spec_path)
     factories = {
         "heuristic": lambda nid: HeuristicAgent(),
+        "neuro": lambda nid: neuro.make_agent(spec) if nid < slots else HeuristicAgent(),
         "random": lambda nid: RandomAgent(),
         "mixed": lambda nid: HeuristicAgent() if nid % 2 == 0 else RandomAgent(),
     }
@@ -214,8 +231,8 @@ def main() -> None:
         from db import Recorder
         recorder = Recorder(args.db)
     t0 = time.time()
-    s = run(args.seed, args.turns, agent_factory=factories[args.ai], recorder=recorder,
-            ai_setup=args.ai, progress=True)
+    s = run(args.seed, args.turns, cfg=cfg, agent_factory=factories[args.ai], recorder=recorder,
+            ai_setup=args.ai if args.ai != "neuro" else f"neuro:{Path(args.spec).stem}", progress=True)
     alive = active_nations(s)
     print(f"완료: {s.turn}턴, {time.time() - t0:.1f}초, 살아 있는 나라 {len(alive)}개, "
           f"전쟁 {len(s.wars)}회, 사건 {len(s.events)}개")
