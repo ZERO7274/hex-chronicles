@@ -25,7 +25,6 @@ def dev_cost(tile: Tile, cfg: dict) -> float:
 
 
 def develop(tile: Tile, nation: Nation, cfg: dict) -> bool:
-    # TODO(직접 작성)
     cost = dev_cost(tile, cfg)
     if tile.owner == nation.id and tile.occupied_by is None and tile.dev < cfg["tile"]["dev_max"] and nation.treasury >= cost:
         tile.dev = tile.dev + 1
