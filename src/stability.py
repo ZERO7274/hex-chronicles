@@ -42,6 +42,32 @@ def tick_core(state: GameState) -> None:
             state.log("core", t.owner, old, t.id)
 
 
+# ---------------------------------------------------------------- 정복지 유지 부담
+
+
+def noncore_decay(state: GameState, nation: Nation) -> float:
+    """이 나라의 비코어 땅이 매 턴 잃는 안정도. 군주 내정 능력이 좋을수록 작다 (명군은 정복지를 잘 다스린다)."""
+    c = state.cfg["stability"]
+    adm = nation.ruler.admin_mod if nation.ruler else 0.0
+    return c["noncore_decay"] * max(0.0, 1 - c["noncore_ruler_effect"] * adm)
+
+
+def tick_noncore(state: GameState) -> None:
+    """내 코어가 아닌 내 땅(점령 안 된 곳)은 매 턴 안정도가 떨어진다. 붙잡아 두려면 안정화에 돈을 써야 하고,
+    내버려 두면 반란·민족 봉기로 이어진다. 50년이 지나 코어가 되면 부담이 사라진다 (급팽창은 흔들리고, 소화한 확장은 남는다)."""
+    lo = state.cfg["tile"]["stability_min"]
+    rate = {}
+    for t in state.tiles:
+        if t.owner is None or t.core == t.owner or t.occupied_by is not None:
+            continue
+        n = state.nations[t.owner]
+        if n.origin == "rebel":
+            continue
+        if t.owner not in rate:
+            rate[t.owner] = noncore_decay(state, n)
+        t.stability = max(lo, t.stability - rate[t.owner])
+
+
 # ---------------------------------------------------------------- 전쟁 피로도
 
 

@@ -149,10 +149,11 @@ def step(s: GameState, agents: dict[int, Agent]) -> None:
     dip.tick_spies(s)
     dip.prune_trades(s)
 
-    # 8. 기세, 코어, 전쟁 피로도
+    # 8. 기세, 코어, 전쟁 피로도, 정복지 유지 부담
     stab.tick_momentum(s)
     stab.tick_core(s)
     stab.tick_exhaustion(s)
+    stab.tick_noncore(s)
 
     # 9. 반란
     stab.reinforce_rebels(s)

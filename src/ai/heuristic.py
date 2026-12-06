@@ -21,7 +21,7 @@ import war as war_mod
 from ai.base import Action, Agent
 from economy import dev_cost, tile_income
 from hexmap import neighbors
-from stability import rebellion_chance
+from stability import noncore_decay, rebellion_chance
 from state import ATTACK, DEFEND, RIVER, GameState, Tile
 
 # 성향을 돈 단위로 바꿀 때의 기준 지평 (horizon 가중치의 기본값과 같다). money_scale 참고.
@@ -170,6 +170,13 @@ class HeuristicAgent(Agent):
         return (c["economy"]["stabilize_cost"] * c["ruler"]["succession_noncore_extra"]
                 / c["stability"]["core_rate"] / reign)
 
+    def noncore_upkeep(self, s, i, t: Tile) -> float:
+        """코어가 될 때까지 정복지 안정도를 지키는 비용 (돈) = 턴당 하락 × 안정화 비용 × 코어까지 남은 턴."""
+        c = s.cfg["stability"]
+        progress = t.core_progress if t.owner == i else 0.0
+        turns = max(0.0, 1.0 - progress) / max(1e-9, c["core_rate"])
+        return noncore_decay(s, s.nations[i]) * s.cfg["economy"]["stabilize_cost"] * turns
+
     def border_risk(self, s, ctx, i, t: Tile) -> float:
         foreign = [n.owner for n in ctx.adj[t.id] if n.owner is not None and n.owner != i]
         return sum(self.threat(s, ctx, i, j) for j in foreign) / 6
@@ -196,7 +203,7 @@ class HeuristicAgent(Agent):
                     * (1 + adm) * mult + w["manpower"] * t.manpower_max / 10)
         value = per_turn * w["horizon"]
         if t.core != i:
-            value -= self.noncore_cost(s)
+            value -= self.noncore_cost(s) + self.noncore_upkeep(s, i, t)
         return value * (1 - min(0.9, w["invest_risk"] * self.border_risk(s, ctx, i, t)))
 
     def money_scale(self, ctx, nid) -> float:

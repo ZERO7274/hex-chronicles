@@ -236,3 +236,30 @@ def test_war_exhaustion_grows_faster_with_more_wars(line):
     tick_exhaustion(s)
     assert s.nations[0].exhaustion == pytest.approx(0.02)                # 전쟁 둘: 두 배
     assert s.nations[1].exhaustion == pytest.approx(0.01)
+
+
+def test_noncore_land_loses_stability_by_ruler_quality(line):
+    """정복지 유지 부담: 코어가 아닌 내 땅만 매 턴 안정도가 떨어지고, 명군일수록 덜 떨어진다 (1 − 2 × 내정 보정)."""
+    from state import Ruler
+    from stability import tick_noncore
+    s = line([0, 0, 1, 1])
+    s.cfg["stability"]["noncore_decay"] = 0.1
+    s.tiles[1].core = 1                                   # 0번 나라가 빼앗은 땅 (아직 1번의 코어)
+    s.tiles[2].core = 0                                   # 1번 나라가 빼앗은 땅
+    s.nations[0].ruler = Ruler(0, 0, 0, 99, 4, 2, 0.3, 0.0)     # 명군
+    s.nations[1].ruler = Ruler(1, 1, 0, 99, 0, 2, -0.3, 0.0)    # 암군
+    tick_noncore(s)
+    assert s.tiles[0].stability == pytest.approx(7.0)                     # 코어는 그대로
+    assert s.tiles[1].stability == pytest.approx(7.0 - 0.1 * 0.4)
+    assert s.tiles[2].stability == pytest.approx(7.0 - 0.1 * 1.6)
+
+
+def test_ai_values_conquest_less_with_upkeep(line):
+    from ai.heuristic import HeuristicAgent, context
+    s = line([0, 0, 1, 1])
+    a = HeuristicAgent()
+    before = a._tile_value(s, context(s), 0, s.tiles[2])
+    s.cfg["stability"]["noncore_decay"] = 0.05
+    after = a._tile_value(s, context(s), 0, s.tiles[2])
+    expect = 0.05 * s.cfg["economy"]["stabilize_cost"] / s.cfg["stability"]["core_rate"]
+    assert before - after == pytest.approx(expect * (1 - min(0.9, a.w["invest_risk"] * a.border_risk(s, context(s), 0, s.tiles[2]))))

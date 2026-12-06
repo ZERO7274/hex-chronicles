@@ -27,7 +27,8 @@ FIXED = {
                   "rebel_hold_turns": 20, "rebel_defect": 1.0, "new_nation_stability": 10.0,
                   "new_nation_treasury": 50.0, "exhaustion_gain": 0.01, "exhaustion_occupied": 0.02,
                   "exhaustion_decay": 0.02, "exhaustion_stability": 0.05, "exhaustion_max": 1.0,
-                  "exhaustion_income": 0.0, "exhaustion_stability_floor": 1.0},
+                  "exhaustion_income": 0.0, "exhaustion_stability_floor": 1.0,
+                  "noncore_decay": 0.0, "noncore_ruler_effect": 2.0},
 }
 
 
