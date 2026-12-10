@@ -82,7 +82,7 @@ SELECT r.admin_tier, SUM(CASE WHEN r.start_turn IS NOT NULL THEN 1 ELSE 0 END) A
 FROM rulers AS r
 JOIN games AS g ON g.game_id = r.game_id
 JOIN nation_turns AS s ON s.game_id = r.game_id AND s.turn = r.start_turn AND s.nation_id = r.nation_id
-JOIN nation_turns AS e ON e.game_id = r.game_id AND (CASE WHEN r.end_turn IS NOT NULL THEN e.turn = r.end_turn ELSE e.turn = g.turns END) AND e.nation_id = r.nation_id
+JOIN nation_turns AS e ON e.game_id = r.game_id AND e.turn = (CASE WHEN r.end_turn IS NOT NULL THEN r.end_turn ELSE g.turns END) AND e.nation_id = r.nation_id
 WHERE r.game_id = :game_id
 GROUP BY r.admin_tier
 ORDER BY admin_tier
