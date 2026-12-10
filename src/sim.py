@@ -1,4 +1,4 @@
-"""턴 진행.  SPEC.md 12절.
+"""턴 진행.
 
 처리 순서
  1. 행동 결정 (각 AI의 act)
@@ -18,8 +18,6 @@
       python src/sim.py --seed 1 --ai neuro --spec config/ai_neuro3.json            (다른 버전)
 """
 from __future__ import annotations
-
-import impl_switch  # noqa: F401  (hexmap·ruler·economy 구현 선택. 반드시 가장 먼저)
 
 import argparse
 import time

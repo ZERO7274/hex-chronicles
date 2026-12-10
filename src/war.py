@@ -1,4 +1,4 @@
-"""전쟁: 선포, 전쟁 점수, 강화(할양·배상금·백지), 휴전, 멸망.  SPEC.md 7절."""
+"""전쟁: 선포, 전쟁 점수, 강화(할양·배상금·백지), 휴전, 멸망."""
 from __future__ import annotations
 
 from collections.abc import Iterable

@@ -1,4 +1,4 @@
-"""진화 학습: 휴리스틱 AI를 CMA-ES(또는 GA)로 최적화한다.  SPEC.md 14절.
+"""진화 학습: 휴리스틱 AI를 CMA-ES(또는 GA)로 최적화한다.
 
 학습 대상 (--model)
   fixed : 가중치 13개 (어떤 상황에서나 같은 값)
@@ -38,7 +38,6 @@
 """
 from __future__ import annotations
 
-import impl_switch  # noqa: F401  (반드시 가장 먼저)
 
 import argparse
 import hashlib
@@ -148,8 +147,7 @@ class Runner:
 
 # 기준 결과에 영향을 주는 코드 (규칙 + 휴리스틱 AI). 이 파일들이 바뀌면 기준 결과를 새로 계산한다
 RULE_CODE = ["sim.py", "state.py", "mapgen.py", "war.py", "military.py", "stability.py", "diplomacy.py",
-             "economy.py", "ruler.py", "hexmap.py", "ai/heuristic.py", "reference/economy.py",
-             "reference/ruler.py", "reference/hexmap.py"]
+             "economy.py", "ruler.py", "hexmap.py", "ai/heuristic.py"]
 
 
 def code_hash() -> str:
@@ -162,8 +160,8 @@ def code_hash() -> str:
 
 
 def fingerprint(turns: int) -> str:
-    """기준 결과가 유효한 조건: 규칙 수치, 규칙·휴리스틱 코드, 기본 가중치, 구현 선택, 턴 수가 같을 때."""
-    blob = json.dumps({"cfg": load_config(), "code": code_hash(), "w": DEFAULT, "impl": impl_switch.CHOICES,
+    """기준 결과가 유효한 조건: 규칙 수치, 규칙·휴리스틱 코드, 기본 가중치, 턴 수가 같을 때."""
+    blob = json.dumps({"cfg": load_config(), "code": code_hash(), "w": DEFAULT,
                        "turns": turns}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha1(blob.encode()).hexdigest()[:10]
 
@@ -423,7 +421,7 @@ def main(argv: list[str] | None = None) -> None:
     runner = Runner(args.workers)
     print(f"{args.model} / {args.algo.upper()}{' (대각)' if getattr(opt, 'diagonal', False) else ''}  "
           f"차원 {len(opt.representative())}  개체 {opt.lam}  세대당 지도 {args.games}장 × {opt.lam // slots}판 "
-          f"× {args.turns}턴  병렬 {args.workers}  SQL={impl_switch.CHOICES['db_sql']}")
+          f"× {args.turns}턴  병렬 {args.workers}")
     try:
         base = baseline(runner, train + test, args.turns, slots)
         from datetime import datetime

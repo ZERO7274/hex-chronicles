@@ -1,4 +1,4 @@
-"""외교와 정보: 교역, 첩자, 정보 정확도, 인식된 값.  SPEC.md 11절."""
+"""외교와 정보: 교역, 첩자, 정보 정확도, 인식된 값."""
 from __future__ import annotations
 
 import hashlib

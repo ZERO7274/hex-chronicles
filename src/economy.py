@@ -1,6 +1,6 @@
 """경제: 타일 수입, 개발, 안정화, 인력 회복, 국고 파산, 국력.  ✍️ 직접 작성 모듈
 
-SPEC.md 4절, 7절(국력). 설정값은 cfg["economy"], cfg["tile"], cfg["power"]에 있다.
+설정값은 cfg["economy"], cfg["tile"], cfg["power"]에 있다.
 테스트: tests/test_economy.py  →  python -m pytest tests/test_economy.py
 """
 from __future__ import annotations

@@ -8,9 +8,6 @@
 - 직접 실행:  python src/cli.py --db runs/game.db nations
 
 GAMES는 형식을 보여 주기 위한 예시로 채워 두었다.
-
-※ 지금 들어 있는 쿼리 7개는 AI(Claude)가 작성한 버전이다 (오픈소스소프트웨어 과제 제출 시점).
-   데이터베이스 과목 제출본은 별도로 직접 작성한다.
 """
 
 # ---------------------------------------------------------------- 예시
@@ -23,7 +20,7 @@ FROM games
 ORDER BY game_id
 """
 
-# ---------------------------------------------------------------- 쿼리 (현재: AI 작성 버전)
+# ---------------------------------------------------------------- 쿼리
 
 # 1. 국가 수명 순위  (매개변수: :game_id)
 # 열: name, origin, founded_turn, destroyed_turn, lifespan
@@ -31,11 +28,10 @@ ORDER BY game_id
 #   - 임시 반란 세력(origin = 'rebel')은 제외
 # 정렬: lifespan 큰 순, 같으면 name 가나다순
 NATION_LIFESPANS = """
-SELECT n.name, n.origin, n.founded_turn, n.destroyed_turn,
-       COALESCE(n.destroyed_turn, g.turns) - n.founded_turn AS lifespan
-FROM nations n
-JOIN games g ON g.game_id = n.game_id
-WHERE n.game_id = :game_id AND n.origin != 'rebel'
+SELECT n.name, n.origin, n.founded_turn, n.destroyed_turn, (CASE WHEN n.destroyed_turn is NULL THEN g.turns ELSE n.destroyed_turn END) - n.founded_turn AS lifespan
+FROM games AS g
+JOIN nations AS n ON g.game_id = n.game_id
+WHERE g.game_id = :game_id AND n.origin != 'rebel'
 ORDER BY lifespan DESC, n.name
 """
 
@@ -45,13 +41,12 @@ ORDER BY lifespan DESC, n.name
 #   - duration = end_turn − start_turn (끝나지 않은 전쟁은 NULL 그대로)
 # 정렬: start_turn, 같으면 war_id
 WARS = """
-SELECT w.war_id, a.name AS attacker, d.name AS defender, w.start_turn, w.end_turn,
-       w.end_turn - w.start_turn AS duration, w.result, w.is_rebellion
-FROM wars w
-JOIN nations a ON a.game_id = w.game_id AND a.nation_id = w.attacker
-JOIN nations d ON d.game_id = w.game_id AND d.nation_id = w.defender
+SELECT w.war_id, a.name AS attacker, d.name AS defender, w.start_turn, w.end_turn, (w.end_turn - w.start_turn) AS duration, w.result, w.is_rebellion
+FROM wars AS w
+JOIN nations AS a ON w.game_id = a.game_id AND w.attacker = a.nation_id
+JOIN nations AS d ON w.game_id = d.game_id AND w.defender = d.nation_id
 WHERE w.game_id = :game_id
-ORDER BY w.start_turn, w.war_id
+ORDER BY start_turn, war_id
 """
 
 # 3. 국가별 전쟁 전적  (매개변수: :game_id)
@@ -62,22 +57,14 @@ ORDER BY w.start_turn, w.war_id
 #   - 전쟁을 한 번이라도 한 나라만
 # 정렬: wins 큰 순, 같으면 name
 WAR_RECORD = """
-WITH sides AS (
-    SELECT attacker AS nation_id, result, 'attacker' AS side, war_id * 2 AS seen FROM wars
-    WHERE game_id = :game_id AND is_rebellion = 0 AND end_turn IS NOT NULL
-    UNION ALL
-    SELECT defender, result, 'defender', war_id * 2 + 1 FROM wars
-    WHERE game_id = :game_id AND is_rebellion = 0 AND end_turn IS NOT NULL
-)
-SELECT n.name,
-       COUNT(*) AS wars,
-       SUM(s.result = s.side) AS wins,
-       SUM(s.result IN ('attacker', 'defender') AND s.result != s.side) AS losses,
-       SUM(s.result = 'white') AS white
-FROM sides s
-JOIN nations n ON n.game_id = :game_id AND n.nation_id = s.nation_id
-GROUP BY s.nation_id, n.name
-ORDER BY wins DESC, n.name, MIN(s.seen)      -- 이름이 같은 나라(부활 등)는 전쟁에 먼저 나온 쪽부터
+SELECT n.name, COUNT(*) AS wars, SUM(CASE WHEN (w.result = 'attacker' AND n.nation_id = w.attacker) OR (w.result = 'defender' AND n.nation_id = w.defender) THEN 1 ELSE 0 END) AS wins,
+    SUM(CASE WHEN (w.result = 'attacker' AND n.nation_id = w.defender) OR (w.result = 'defender' AND n.nation_id = w.attacker) THEN 1 ELSE 0 END) AS losses,
+    SUM(CASE WHEN w.result = 'white' THEN 1 ELSE 0 END) AS white
+FROM wars AS w
+JOIN nations AS n ON w.game_id = n.game_id AND (w.attacker = n.nation_id OR w.defender = n.nation_id)
+WHERE w.game_id = :game_id AND w.is_rebellion != 1 AND w.end_turn IS NOT NULL
+GROUP BY n.nation_id
+ORDER BY wins DESC, name
 """
 
 # 4. 군주 내정 등급별 재위 중 국력 변화  (명군·암군 비교)  (매개변수: :game_id)
@@ -89,18 +76,16 @@ ORDER BY wins DESC, n.name, MIN(s.seen)      -- 이름이 같은 나라(부활 �
 #   - avg_reign = 재위 턴 수의 평균
 # 정렬: admin_tier (0 암군 ~ 4 명군)
 RULER_TIERS = """
-SELECT r.admin_tier,
-       COUNT(*) AS rulers,
-       AVG(COALESCE(r.end_turn, g.turns) - r.start_turn) AS avg_reign,
-       AVG(e.power_share - s.power_share) AS avg_power_change
-FROM rulers r
-JOIN games g ON g.game_id = r.game_id
-JOIN nation_turns s ON s.game_id = r.game_id AND s.nation_id = r.nation_id AND s.turn = r.start_turn
-JOIN nation_turns e ON e.game_id = r.game_id AND e.nation_id = r.nation_id
-                   AND e.turn = COALESCE(r.end_turn, g.turns)
+SELECT r.admin_tier, SUM(CASE WHEN r.start_turn IS NOT NULL THEN 1 ELSE 0 END) AS rulers,
+    AVG(CASE WHEN r.end_turn IS NOT NULL THEN r.end_turn - r.start_turn ELSE g.turns - r.start_turn END) AS avg_reign,
+    AVG(e.power_share - s.power_share) AS avg_power_change
+FROM rulers AS r
+JOIN games AS g ON g.game_id = r.game_id
+JOIN nation_turns AS s ON s.game_id = r.game_id AND s.turn = r.start_turn AND s.nation_id = r.nation_id
+JOIN nation_turns AS e ON e.game_id = r.game_id AND (CASE WHEN r.end_turn IS NOT NULL THEN e.turn = r.end_turn ELSE e.turn = g.turns END) AND e.nation_id = r.nation_id
 WHERE r.game_id = :game_id
 GROUP BY r.admin_tier
-ORDER BY r.admin_tier
+ORDER BY admin_tier
 """
 
 # 5. 시대별 최강국  (매개변수: :game_id, :step)
@@ -110,15 +95,13 @@ ORDER BY r.admin_tier
 # 정렬: turn
 # 힌트: 서브쿼리로 그 턴의 최댓값을 구하거나, 윈도 함수 ROW_NUMBER() OVER (PARTITION BY ...)를 쓴다
 STRONGEST_BY_ERA = """
-SELECT turn, name, power_share
-FROM (
-    SELECT t.turn, n.name, t.power_share,
-           ROW_NUMBER() OVER (PARTITION BY t.turn ORDER BY t.power_share DESC, n.name) AS rk
-    FROM nation_turns t
-    JOIN nations n ON n.game_id = t.game_id AND n.nation_id = t.nation_id
-    WHERE t.game_id = :game_id AND t.turn > 0 AND t.turn % :step = 0
-)
-WHERE rk = 1
+SELECT t.turn, n.name, t.power_share
+FROM nations AS n
+JOIN nation_turns AS t ON t.game_id = n.game_id AND t.nation_id = n.nation_id
+WHERE t.game_id = :game_id AND t.turn % :step = 0 AND t.turn > 0
+    AND (SELECT MAX(t2.power_share)
+        FROM nation_turns AS t2
+        WHERE t2.game_id = t.game_id AND t2.turn = t.turn) = t.power_share
 ORDER BY turn
 """
 
@@ -130,16 +113,12 @@ ORDER BY turn
 #     'succession', 'capital_move' 인 것만
 # 정렬: turn, 같으면 event_id
 NATION_HISTORY = """
-SELECT e.turn, e.type, o.name AS other, e.tile_id
-FROM events e
-LEFT JOIN nations o
-       ON o.game_id = e.game_id
-      AND o.nation_id = CASE WHEN e.nation_a = :nation_id THEN e.nation_b ELSE e.nation_a END
-WHERE e.game_id = :game_id
-  AND (e.nation_a = :nation_id OR e.nation_b = :nation_id)
-  AND e.type IN ('war', 'peace', 'cede', 'rebellion', 'independence', 'destroyed',
-                 'succession', 'capital_move')
-ORDER BY e.turn, e.event_id
+SELECT e.turn, e.type, n.name AS other, e.tile_id
+FROM events AS e
+LEFT JOIN nations AS n ON n.game_id = e.game_id AND n.nation_id = (CASE WHEN e.nation_a = :nation_id THEN e.nation_b ELSE e.nation_a END)
+WHERE e.game_id = :game_id AND (e.nation_a = :nation_id OR e.nation_b = :nation_id)
+    AND e.type IN ('war', 'peace', 'cede', 'rebellion', 'independence', 'destroyed', 'succession', 'capital_move')
+ORDER BY turn, event_id
 """
 
 # 7. 국가별 반란 통계  (매개변수: :game_id)
@@ -149,14 +128,12 @@ ORDER BY e.turn, e.event_id
 #   - success_rate = succeeded ÷ rebellions (0~1 실수)
 # 정렬: rebellions 큰 순, 같으면 name
 REBELLIONS = """
-SELECT n.name,
-       COUNT(*) AS rebellions,
-       SUM(w.result = 'defender') AS suppressed,
-       SUM(w.result = 'attacker') AS succeeded,
-       1.0 * SUM(w.result = 'attacker') / COUNT(*) AS success_rate
-FROM wars w
-JOIN nations n ON n.game_id = w.game_id AND n.nation_id = w.defender
+SELECT n.name, COUNT(*) AS rebellions,
+    SUM(CASE WHEN w.result = 'defender' THEN 1 ELSE 0 END) AS suppressed, SUM(CASE WHEN w.result = 'attacker' THEN 1 ELSE 0 END) AS succeeded,
+    1.0 * SUM(CASE WHEN w.result = 'attacker' THEN 1 ELSE 0 END) / COUNT(*) AS success_rate
+FROM wars AS w
+JOIN nations AS n ON w.game_id = n.game_id AND w.defender = n.nation_id
 WHERE w.game_id = :game_id AND w.is_rebellion = 1 AND w.end_turn IS NOT NULL
-GROUP BY w.defender, n.name
-ORDER BY rebellions DESC, n.name
+GROUP BY n.nation_id
+ORDER BY rebellions DESC, name
 """

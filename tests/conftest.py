@@ -2,8 +2,6 @@
 
 rows=1이면 육각 격자에서 이웃이 왼쪽·오른쪽뿐이라 거리 = 열 차이가 되어 계산이 쉽다.
 """
-import impl_switch  # noqa: F401  (hexmap·ruler·economy 구현 선택. 반드시 가장 먼저)
-
 import random
 
 import pytest

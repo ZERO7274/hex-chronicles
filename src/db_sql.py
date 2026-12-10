@@ -273,5 +273,6 @@ VALUES (:game_id, :event_id, :turn, :type, :nation_a, :nation_b, :tile_id, :deta
 # (학습을 중단했다가 이어서 돌리면 마지막 세대를 다시 기록할 수 있으므로).
 #   매개변수: :run_id :generation :individual_id :weights_json :fitness
 UPSERT_EVO_INDIVIDUAL = """
--- TODO(직접 작성)
+INSERT OR REPLACE INTO evo_individuals (run_id, generation, individual_id, weights_json, fitness)
+VALUES (:run_id, :generation, :individual_id, :weights_json, :fitness)
 """

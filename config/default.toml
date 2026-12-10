@@ -1,13 +1,4 @@
-# 규칙 수치 초기값. SPEC.md의 각 절과 대응한다.
-# 수치는 자유롭게 조정하되, 규칙 자체를 바꿀 때는 SPEC.md도 함께 고친다.
-
-[impl]
-# 어느 구현을 쓸지: "mine" = src/의 직접 작성 버전, "reference" = src/reference/의 AI 참고 구현
-# 직접 작성을 마친 모듈부터 "mine"으로 바꾼다. (환경 변수 HEX_IMPL이 있으면 그 값이 우선)
-hexmap = "mine"
-ruler = "mine"
-economy = "mine"
-db_sql = "reference"      # 기록 계층의 SQL (CREATE TABLE, INSERT). src/db_sql.py를 다 쓰면 "mine"
+# 규칙 수치 초기값.
 
 [game]
 turns = 1200              # 1턴 = 3개월, 300년
@@ -46,7 +37,7 @@ bankrupt_stability_drop = 0.2   # 국고 < 0일 때 매 턴 전국 안정도 하
 
 [military]
 march_speed = 2           # 턴당 이동 타일 수 (전선 배치·이동 시간)
-upkeep_per_troop = 0.4    # 병력 1당 턴당 유지비 (0.2 → 0.4: 초반 1칸 이웃 삼키기와 패권국 성장이 늦어짐, EXPERIMENTS 규칙 변경 6). 전면 동원 시 남는 수입(타일당 A=0.5)보다 커야 전쟁이 국고를 깎는다
+upkeep_per_troop = 0.4    # 병력 1당 턴당 유지비 (0.2 → 0.4: 초반 1칸 이웃 삼키기와 패권국 성장이 늦어짐). 전면 동원 시 남는 수입(타일당 A=0.5)보다 커야 전쟁이 국고를 깎는다
 base_loss = 0.10          # 전투 1턴 기본 손실률 (상대 전투력 비중을 곱함)
 defend_bonus = 1.25       # 수비 태세 전투력 배율
 occupy_ratio = 1.2        # 공세 쪽 전투력이 상대의 이 배율 이상이면 타일 1개 점령
